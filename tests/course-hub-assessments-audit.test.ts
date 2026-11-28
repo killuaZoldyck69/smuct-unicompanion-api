@@ -392,3 +392,61 @@ test("assessment routes, controller, service, and repository preserve Sub-cycle 
   assert.ok(MAX_ASSESSMENT_LINKS === 10 && MAX_SUBMISSION_LINKS === 10);
   assert.ok(MAX_HUB_ASSESSMENTS_LIST === 200 && MAX_ASSESSMENT_SUBMISSIONS_LIST === 500);
 });
+
+test("Batch 5 hardening: IDOR check ordering, FOR UPDATE OF a, h locking, hub-scoped delete, narrowed PII, and read caching", () => {
+  const baseDir = path.resolve(
+    import.meta.dirname,
+    "../src/modules/hub/assessments",
+  );
+  const serviceSrc = fs.readFileSync(
+    path.join(baseDir, "assessments.service.ts"),
+    "utf8",
+  );
+  const repoSrc = fs.readFileSync(
+    path.join(baseDir, "assessments.repository.ts"),
+    "utf8",
+  );
+
+  // Unused Prisma import removed from service
+  assert.equal(
+    serviceSrc.includes('import { Prisma } from "../../../../generated/prisma/client";'),
+    false,
+  );
+
+  // Read caching on staff list and assessment submissions + empty notification guard
+  assert.ok(serviceSrc.includes("appCache.getOrSet("));
+  assert.ok(serviceSrc.includes("gradeNotifications.length > 0"));
+
+  // verifyHubRole runs BEFORE findAssessmentMetaById in all 7 assessment-meta-lookup methods
+  for (const fnName of [
+    "getAssessmentById",
+    "getAssessmentSubmissions",
+    "submitAssessment",
+    "unsubmitAssessment",
+    "bulkGrade",
+    "updateAssessment",
+    "deleteAssessment",
+  ]) {
+    const fnStart = serviceSrc.indexOf(`export const ${fnName} =`);
+    assert.notEqual(fnStart, -1, `Expected ${fnName} in assessments.service.ts`);
+    const nextExport = serviceSrc.indexOf("export const ", fnStart + 20);
+    const body =
+      nextExport === -1
+        ? serviceSrc.slice(fnStart)
+        : serviceSrc.slice(fnStart, nextExport);
+    const verifyIdx = body.indexOf("verifyHubRole(");
+    const metaIdx = body.indexOf("findAssessmentMetaById(");
+    assert.ok(
+      verifyIdx !== -1 && metaIdx !== -1 && verifyIdx < metaIdx,
+      `${fnName} must call verifyHubRole before findAssessmentMetaById`,
+    );
+  }
+
+  // Repository narrows studentProfile PII projection, locks both Assessment and CourseHub rows, and scopes deletes by hubId inside tx
+  assert.equal(repoSrc.includes("studentProfile: true"), false);
+  assert.ok(repoSrc.includes("studentProfile: { select: { studentId: true } }"));
+  assert.ok(repoSrc.includes("FOR UPDATE OF a, h"));
+  assert.ok(repoSrc.includes("assertActiveHubLocked(tx, hubId, archivedMessage)"));
+  assert.ok(repoSrc.includes("tx.assessment.deleteMany({"));
+  assert.ok(repoSrc.includes("where: { id: assessmentId, hubId }"));
+});

@@ -26,7 +26,7 @@ const submissionInclude = {
       name: true,
       email: true,
       image: true,
-      studentProfile: true,
+      studentProfile: { select: { studentId: true } },
     },
   },
   gradedBy: {
@@ -34,40 +34,67 @@ const submissionInclude = {
   },
 } satisfies Prisma.SubmissionInclude;
 
+async function assertActiveHubLocked(
+  tx: Prisma.TransactionClient,
+  hubId: string,
+  archivedMessage: string,
+): Promise<void> {
+  const [lockedHub] = await tx.$queryRaw<
+    Array<{ id: string; isArchived: boolean }>
+  >`
+    SELECT id, "isArchived"
+    FROM "CourseHub"
+    WHERE id = ${hubId}
+    FOR UPDATE
+  `;
+
+  if (!lockedHub) {
+    throw new AppError("Course Hub not found.", 404);
+  }
+  if (lockedHub.isArchived) {
+    throw new AppError(archivedMessage, 400);
+  }
+}
+
 export const createAssessment = (
   userId: string,
   hubId: string,
   data: CreateAssessmentPayload,
+  archivedMessage: string = "Archived Course Hubs are read-only and cannot create new coursework.",
 ) =>
-  prisma.assessment.create({
-    data: {
-      hubId,
-      creatorId: userId,
-      title: data.title,
-      description: data.description,
-      type: data.type,
-      submissionType: data.submissionType,
-      status: data.status || "PUBLISHED",
-      deadline: data.deadline,
-      startDate: data.startDate,
-      totalMarks: data.totalMarks,
-      allowLateSubmission: data.allowLateSubmission ?? false,
-      attachments:
-        data.attachments !== undefined
-          ? data.attachments === null
-            ? Prisma.JsonNull
-            : (data.attachments as Prisma.InputJsonValue)
-          : undefined,
-      links:
-        data.links !== undefined
-          ? data.links === null
-            ? Prisma.JsonNull
-            : (data.links as Prisma.InputJsonValue)
-          : undefined,
-    },
-    include: {
-      creator: { select: { id: true, name: true, image: true, role: true } },
-    },
+  prisma.$transaction(async (tx) => {
+    await assertActiveHubLocked(tx, hubId, archivedMessage);
+
+    return tx.assessment.create({
+      data: {
+        hubId,
+        creatorId: userId,
+        title: data.title,
+        description: data.description,
+        type: data.type,
+        submissionType: data.submissionType,
+        status: data.status || "PUBLISHED",
+        deadline: data.deadline,
+        startDate: data.startDate,
+        totalMarks: data.totalMarks,
+        allowLateSubmission: data.allowLateSubmission ?? false,
+        attachments:
+          data.attachments !== undefined
+            ? data.attachments === null
+              ? Prisma.JsonNull
+              : (data.attachments as Prisma.InputJsonValue)
+            : undefined,
+        links:
+          data.links !== undefined
+            ? data.links === null
+              ? Prisma.JsonNull
+              : (data.links as Prisma.InputJsonValue)
+            : undefined,
+      },
+      include: {
+        creator: { select: { id: true, name: true, image: true, role: true } },
+      },
+    });
   });
 
 export const findAssessmentsByHubId = async (
@@ -274,7 +301,7 @@ export const findSubmissionById = (submissionId: string) =>
           name: true,
           email: true,
           image: true,
-          studentProfile: true,
+          studentProfile: { select: { studentId: true } },
         },
       },
       gradedBy: {
@@ -321,7 +348,7 @@ async function lockAssessmentWithHub(
     FROM "Assessment" a
     INNER JOIN "CourseHub" h ON h.id = a."hubId"
     WHERE a.id = ${assessmentId}
-    FOR UPDATE OF a
+    FOR UPDATE OF a, h
   `;
 
   if (!locked || locked.hubId !== hubId) {
@@ -419,7 +446,12 @@ export const submitAssessmentAtomic = (
       },
       include: {
         student: {
-          select: { id: true, name: true, image: true, studentProfile: true },
+          select: {
+            id: true,
+            name: true,
+            image: true,
+            studentProfile: { select: { studentId: true } },
+          },
         },
       },
     });
@@ -910,7 +942,27 @@ export const updateAssessmentAtomic = (
     });
   });
 
-export const deleteAssessment = (assessmentId: string) =>
-  prisma.assessment.delete({
-    where: { id: assessmentId },
+export const deleteAssessment = (
+  hubId: string,
+  assessmentId: string,
+  archivedMessage: string = "Archived Course Hubs are read-only and coursework cannot be deleted.",
+) =>
+  prisma.$transaction(async (tx) => {
+    await assertActiveHubLocked(tx, hubId, archivedMessage);
+
+    const existing = await tx.assessment.findFirst({
+      where: { id: assessmentId, hubId },
+    });
+    if (!existing) {
+      throw new AppError("Assessment not found", 404);
+    }
+
+    const deleted = await tx.assessment.deleteMany({
+      where: { id: assessmentId, hubId },
+    });
+    if (deleted.count === 0) {
+      throw new AppError("Assessment not found", 404);
+    }
+
+    return existing;
   });

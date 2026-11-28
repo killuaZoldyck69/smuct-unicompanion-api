@@ -1,4 +1,4 @@
-import { Prisma } from "../../../../generated/prisma/client";
+import { appCache } from "../../../lib/cache";
 import { AppError } from "../../../utils/AppError";
 import {
   createCourseNotificationsForRecipients,
@@ -27,16 +27,17 @@ import {
   UpdateAssessmentPayload,
 } from "./assessments.schema";
 
+const ASSESSMENTS_CACHE_TTL_SECONDS = 45;
+
 export const createAssessment = async (
   userId: string,
   hubId: string,
   data: CreateAssessmentPayload,
 ) => {
   await verifyHubRole(userId, hubId, ["TEACHER", "CR"]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and cannot create new coursework.",
-  );
+  const archivedMessage =
+    "Archived Course Hubs are read-only and cannot create new coursework.";
+  await assertActiveHub(hubId, archivedMessage);
 
   if (!validateAssessmentDateWindow(data.startDate, data.deadline)) {
     throw new AppError("Start date must be on or before the deadline.", 400);
@@ -47,6 +48,7 @@ export const createAssessment = async (
     userId,
     hubId,
     data,
+    archivedMessage,
   );
   invalidateHubCaches(hubId);
 
@@ -79,6 +81,15 @@ export const getAssessments = async (
     member.role === "TEACHER" || member.role === "ADMIN";
   const studentIdForFilter = isTeacherOrAdmin ? null : userId;
 
+  if (studentIdForFilter === null) {
+    const cacheKey = `hub:${hubId}:assessments:staff:type=${filters?.type || "ALL"}:status=${filters?.status || "ALL"}`;
+    return appCache.getOrSet(
+      cacheKey,
+      () => assessmentsRepository.findAssessmentsByHubId(hubId, filters, null),
+      ASSESSMENTS_CACHE_TTL_SECONDS,
+    );
+  }
+
   return assessmentsRepository.findAssessmentsByHubId(
     hubId,
     filters,
@@ -91,17 +102,18 @@ export const getAssessmentById = async (
   hubId: string,
   assessmentId: string,
 ) => {
-  const meta = await assessmentsRepository.findAssessmentMetaById(assessmentId);
-  if (!meta || meta.hubId !== hubId) {
-    throw new AppError("Assessment not found", 404);
-  }
-
   const member = await verifyHubRole(userId, hubId, [
     "TEACHER",
     "CR",
     "STUDENT",
     "ADMIN",
   ]);
+
+  const meta = await assessmentsRepository.findAssessmentMetaById(assessmentId);
+  if (!meta || meta.hubId !== hubId) {
+    throw new AppError("Assessment not found", 404);
+  }
+
   const isTeacherOrAdmin =
     member.role === "TEACHER" || member.role === "ADMIN";
   const studentIdForFilter = isTeacherOrAdmin ? null : userId;
@@ -119,14 +131,19 @@ export const getAssessmentSubmissions = async (
   hubId: string,
   assessmentId: string,
 ) => {
+  await verifyHubRole(userId, hubId, ["TEACHER", "ADMIN"]);
+
   const meta = await assessmentsRepository.findAssessmentMetaById(assessmentId);
   if (!meta || meta.hubId !== hubId) {
     throw new AppError("Assessment not found", 404);
   }
 
-  await verifyHubRole(userId, hubId, ["TEACHER", "ADMIN"]);
-
-  return assessmentsRepository.findAssessmentSubmissions(assessmentId);
+  const cacheKey = `hub:${hubId}:assessments:${assessmentId}:submissions`;
+  return appCache.getOrSet(
+    cacheKey,
+    () => assessmentsRepository.findAssessmentSubmissions(assessmentId),
+    ASSESSMENTS_CACHE_TTL_SECONDS,
+  );
 };
 
 export const submitAssessment = async (
@@ -135,16 +152,16 @@ export const submitAssessment = async (
   assessmentId: string,
   payload: SubmitAssessmentPayload,
 ) => {
-  const meta = await assessmentsRepository.findAssessmentMetaById(assessmentId);
-  if (!meta || meta.hubId !== hubId) {
-    throw new AppError("Assessment not found", 404);
-  }
-
   await verifyHubRole(userId, hubId, ["STUDENT", "CR"]);
   await assertActiveHub(
     hubId,
     "Archived Course Hubs are read-only and do not accept submissions.",
   );
+
+  const meta = await assessmentsRepository.findAssessmentMetaById(assessmentId);
+  if (!meta || meta.hubId !== hubId) {
+    throw new AppError("Assessment not found", 404);
+  }
 
   const previousSubmission = await assessmentsRepository.findStudentSubmission(
     assessmentId,
@@ -200,16 +217,16 @@ export const unsubmitAssessment = async (
   assessmentId: string,
   payload?: UnsubmitAssessmentPayload,
 ) => {
-  const meta = await assessmentsRepository.findAssessmentMetaById(assessmentId);
-  if (!meta || meta.hubId !== hubId) {
-    throw new AppError("Assessment not found", 404);
-  }
-
   await verifyHubRole(userId, hubId, ["STUDENT", "CR"]);
   await assertActiveHub(
     hubId,
     "Archived Course Hubs are read-only and submissions cannot be modified.",
   );
+
+  const meta = await assessmentsRepository.findAssessmentMetaById(assessmentId);
+  if (!meta || meta.hubId !== hubId) {
+    throw new AppError("Assessment not found", 404);
+  }
 
   if (meta.status !== "PUBLISHED") {
     throw new AppError("This assessment is no longer open for changes.", 400);
@@ -396,16 +413,16 @@ export const bulkGrade = async (
   assessmentId: string,
   grades: BulkGradePayload,
 ) => {
-  const meta = await assessmentsRepository.findAssessmentMetaById(assessmentId);
-  if (!meta || meta.hubId !== hubId) {
-    throw new AppError("Assessment not found", 404);
-  }
-
   await verifyHubRole(userId, hubId, ["TEACHER"]);
   await assertActiveHub(
     hubId,
     "Archived Course Hubs are read-only and grades cannot be modified.",
   );
+
+  const meta = await assessmentsRepository.findAssessmentMetaById(assessmentId);
+  if (!meta || meta.hubId !== hubId) {
+    throw new AppError("Assessment not found", 404);
+  }
 
   const uniqueStudentIds = new Set(grades.map((grade) => grade.studentId));
   if (uniqueStudentIds.size !== grades.length) {
@@ -487,11 +504,13 @@ export const bulkGrade = async (
         dedupeKey: `assessment-grade:${submission.id}:${submission.updatedAt.toISOString()}`,
       };
     });
-  dispatchHubNotification(
-    createCourseNotificationsForRecipients(hubId, gradeNotifications),
-    "hub.bulk_grade_notification_failed",
-    hubId,
-  );
+  if (gradeNotifications.length > 0) {
+    dispatchHubNotification(
+      createCourseNotificationsForRecipients(hubId, gradeNotifications),
+      "hub.bulk_grade_notification_failed",
+      hubId,
+    );
+  }
   return savedGrades;
 };
 
@@ -501,16 +520,16 @@ export const updateAssessment = async (
   assessmentId: string,
   data: UpdateAssessmentPayload,
 ) => {
-  const meta = await assessmentsRepository.findAssessmentMetaById(assessmentId);
-  if (!meta || meta.hubId !== hubId) {
-    throw new AppError("Assessment not found", 404);
-  }
-
   const member = await verifyHubRole(userId, hubId, ["TEACHER", "CR"]);
   await assertActiveHub(
     hubId,
     "Archived Course Hubs are read-only and coursework cannot be edited.",
   );
+
+  const meta = await assessmentsRepository.findAssessmentMetaById(assessmentId);
+  if (!meta || meta.hubId !== hubId) {
+    throw new AppError("Assessment not found", 404);
+  }
 
   if (
     !canRoleManageAssessment({
@@ -564,16 +583,15 @@ export const deleteAssessment = async (
   hubId: string,
   assessmentId: string,
 ) => {
+  const member = await verifyHubRole(userId, hubId, ["TEACHER", "CR"]);
+  const archivedMessage =
+    "Archived Course Hubs are read-only and coursework cannot be deleted.";
+  await assertActiveHub(hubId, archivedMessage);
+
   const meta = await assessmentsRepository.findAssessmentMetaById(assessmentId);
   if (!meta || meta.hubId !== hubId) {
     throw new AppError("Assessment not found", 404);
   }
-
-  const member = await verifyHubRole(userId, hubId, ["TEACHER", "CR"]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and coursework cannot be deleted.",
-  );
 
   if (
     !canRoleManageAssessment({
@@ -588,7 +606,11 @@ export const deleteAssessment = async (
     );
   }
 
-  const deleted = await assessmentsRepository.deleteAssessment(assessmentId);
+  const deleted = await assessmentsRepository.deleteAssessment(
+    hubId,
+    assessmentId,
+    archivedMessage,
+  );
   invalidateHubCaches(hubId);
   return deleted;
 };
