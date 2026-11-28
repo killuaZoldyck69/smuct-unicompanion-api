@@ -5,9 +5,6 @@ import {
   MAX_ANNOUNCEMENT_HTML_LENGTH,
   MAX_ANNOUNCEMENT_LINKS,
   MAX_COMMENT_LENGTH,
-  MAX_DISCUSSION_CONTENT_LENGTH,
-  MAX_DISCUSSION_REPLY_LENGTH,
-  MAX_DISCUSSION_TITLE_LENGTH,
   MAX_LINK_TITLE_LENGTH,
   MAX_ANNOUNCEMENTS_LIMIT,
 } from "./content.domain";
@@ -17,12 +14,6 @@ const safeHttpUrlSchema = z
   .trim()
   .max(2048, "URL cannot exceed 2048 characters")
   .refine(isSafeHttpUrl, "Must be a valid http:// or https:// URL");
-
-export const hubContentParamSchema = z.object({
-  params: z.object({
-    id: z.string().uuid("Invalid Course Hub ID"),
-  }),
-});
 
 export const getAnnouncementsQuerySchema = z.object({
   params: z.object({
@@ -203,47 +194,9 @@ export type UpdateAnnouncementCommentPayload = z.infer<
   typeof updateAnnouncementCommentSchema
 >["body"];
 
-export const createDiscussionSchema = z.object({
-  params: z.object({
-    id: z.string().uuid("Invalid Course Hub ID"),
-  }),
-  body: z.object({
-    title: z
-      .string()
-      .trim()
-      .min(1, "Title is required")
-      .max(MAX_DISCUSSION_TITLE_LENGTH, "Discussion title is too long"),
-    content: z
-      .string()
-      .trim()
-      .min(1, "Discussion content cannot be empty")
-      .max(MAX_DISCUSSION_CONTENT_LENGTH, "Discussion content is too long"),
-  }),
-});
-
-export const replyDiscussionSchema = z.object({
-  params: z.object({
-    id: z.string().uuid("Invalid Course Hub ID"),
-    discussionId: z.string().uuid("Invalid discussion ID"),
-  }),
-  body: z.object({
-    content: z
-      .string()
-      .trim()
-      .min(1, "Reply content cannot be empty")
-      .max(MAX_DISCUSSION_REPLY_LENGTH, "Reply content is too long"),
-  }),
-});
-
 export type CreateAnnouncementPayload = z.infer<
   typeof createAnnouncementSchema
 >["body"];
 export type UpdateAnnouncementPayload = z.infer<
   typeof updateAnnouncementSchema
->["body"];
-export type CreateDiscussionPayload = z.infer<
-  typeof createDiscussionSchema
->["body"];
-export type ReplyDiscussionPayload = z.infer<
-  typeof replyDiscussionSchema
 >["body"];

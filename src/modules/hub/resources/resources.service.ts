@@ -1,9 +1,5 @@
+import { appCache } from "../../../lib/cache";
 import { AppError } from "../../../utils/AppError";
-import {
-  PROJECT_ROOT_FOLDER,
-  deleteFileFromCloudinary,
-  extractPublicIdFromUrl,
-} from "../../../lib/cloudinary";
 import {
   assertActiveHub,
   dispatchHubNotification,
@@ -16,9 +12,10 @@ import { CreateResourcePayload } from "./resources.schema";
 import {
   assertNoNewCloudinaryAttachments,
   assertNoNewCloudinaryUrl,
-  isCloudinaryUrl,
 } from "../hub-attachments";
 import { createHubNotifications } from "../../notification/notification.service";
+
+const RESOURCES_CACHE_TTL_SECONDS = 45;
 
 export const createResourceService = async (
   userId: string,
@@ -30,10 +27,9 @@ export const createResourceService = async (
     "CR",
     "STUDENT",
   ]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and cannot receive new materials.",
-  );
+  const archivedMessage =
+    "Archived Course Hubs are read-only and cannot receive new materials.";
+  await assertActiveHub(hubId, archivedMessage);
 
   // Official materials can only be uploaded by active Teacher or CR
   if (!data.isStudentNote && !["TEACHER", "CR"].includes(member.role)) {
@@ -50,6 +46,7 @@ export const createResourceService = async (
     userId,
     hubId,
     data,
+    archivedMessage,
   );
   invalidateHubCaches(hubId);
 
@@ -76,7 +73,17 @@ export const getResourcesService = async (
   filters?: { isStudentNote?: boolean; category?: string },
 ) => {
   await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT", "ADMIN"]);
-  return resourcesRepository.findResourcesByHubId(hubId, filters);
+  const studentNoteKey =
+    filters?.isStudentNote === undefined ? "all" : String(filters.isStudentNote);
+  const categoryKey =
+    filters?.category && filters.category !== "ALL" ? filters.category : "ALL";
+  const cacheKey = `hub:${hubId}:resources:sn=${studentNoteKey}:cat=${categoryKey}`;
+
+  return appCache.getOrSet(
+    cacheKey,
+    () => resourcesRepository.findResourcesByHubId(hubId, filters),
+    RESOURCES_CACHE_TTL_SECONDS,
+  );
 };
 
 export const deleteResourceService = async (
@@ -89,10 +96,9 @@ export const deleteResourceService = async (
     "CR",
     "STUDENT",
   ]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and materials cannot be deleted.",
-  );
+  const archivedMessage =
+    "Archived Course Hubs are read-only and materials cannot be deleted.";
+  await assertActiveHub(hubId, archivedMessage);
 
   const resource = await resourcesRepository.findResourceById(resourceId);
   if (!resource || resource.hubId !== hubId) {
@@ -110,41 +116,11 @@ export const deleteResourceService = async (
     throw new AppError("You do not have permission to delete this resource", 403);
   }
 
-  const deleted = await resourcesRepository.deleteResourceById(resourceId);
+  const deleted = await resourcesRepository.deleteResourceById(
+    hubId,
+    resourceId,
+    archivedMessage,
+  );
   invalidateHubCaches(hubId);
-
-  // Best-effort cleanup of any legacy Course Hub Cloudinary attachments after DB removal
-  const hubsPrefix = `${PROJECT_ROOT_FOLDER}/hubs/`;
-  const extractScopedHubPublicId = (url?: string | null): string | null => {
-    if (!url || !isCloudinaryUrl(url)) return null;
-    const publicId = extractPublicIdFromUrl(url);
-    if (!publicId || publicId.includes("..") || !publicId.startsWith(hubsPrefix)) {
-      return null;
-    }
-    return publicId;
-  };
-
-  const legacyPublicIds = new Set<string>();
-  if (Array.isArray(resource.attachments)) {
-    for (const att of resource.attachments as Array<{ url?: string }>) {
-      const publicId = extractScopedHubPublicId(att?.url);
-      if (publicId) {
-        legacyPublicIds.add(publicId);
-      }
-    }
-  }
-  const drivePublicId = extractScopedHubPublicId(resource.driveUrl);
-  if (drivePublicId) {
-    legacyPublicIds.add(drivePublicId);
-  }
-
-  if (legacyPublicIds.size > 0) {
-    await Promise.allSettled(
-      Array.from(legacyPublicIds).map((publicId) =>
-        deleteFileFromCloudinary(publicId),
-      ),
-    );
-  }
-
   return deleted;
 };

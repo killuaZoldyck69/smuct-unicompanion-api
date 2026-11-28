@@ -120,11 +120,11 @@ test("P2-3: MemoryCache.getOrSet coalesces concurrent in-flight fetches and resp
 });
 
 test("P0/P1/P2 Course Hub security, DB, archive, cache, and notification contracts hold across API files", () => {
-  // P0-1 & P2-4
+  // P0-1 & Batch 4: Reject new Cloudinary URLs & remove legacy Cloudinary delete cleanup
   const resourcesSvc = readApiFile("src/modules/hub/resources/resources.service.ts");
-  assert.match(resourcesSvc, /isCloudinaryUrl\(/);
-  assert.match(resourcesSvc, /extractPublicIdFromUrl\(/);
-  assert.match(resourcesSvc, /\/hubs\//);
+  assert.match(resourcesSvc, /assertNoNewCloudinaryUrl\(/);
+  assert.match(resourcesSvc, /assertNoNewCloudinaryAttachments\(/);
+  assert.equal(resourcesSvc.includes("deleteFileFromCloudinary"), false);
   assert.equal(resourcesSvc.includes('.includes("cloudinary.com")'), false);
 
   const uploadCtrl = readApiFile("src/modules/upload/upload.controller.ts");

@@ -1,7 +1,30 @@
 import { Prisma } from "../../../../generated/prisma/client";
 import { prisma } from "../../../lib/prisma";
+import { AppError } from "../../../utils/AppError";
 import { MAX_HUB_RESOURCES_LIST } from "./resources.domain";
 import { CreateResourcePayload } from "./resources.schema";
+
+const assertActiveHubLocked = async (
+  tx: Prisma.TransactionClient,
+  hubId: string,
+  archivedMessage: string,
+) => {
+  const [lockedHub] = await tx.$queryRaw<
+    Array<{ id: string; isArchived: boolean }>
+  >`
+    SELECT id, "isArchived"
+    FROM "CourseHub"
+    WHERE id = ${hubId}
+    FOR UPDATE
+  `;
+
+  if (!lockedHub) {
+    throw new AppError("Course Hub not found.", 404);
+  }
+  if (lockedHub.isArchived) {
+    throw new AppError(archivedMessage, 400);
+  }
+};
 
 const resourceUploaderSelect = {
   id: true,
@@ -16,28 +39,33 @@ export const createResource = (
   userId: string,
   hubId: string,
   data: CreateResourcePayload,
+  archivedMessage: string,
 ) =>
-  prisma.resource.create({
-    data: {
-      hubId,
-      uploaderId: userId,
-      title: data.title,
-      driveUrl: data.driveUrl || "https://drive.google.com",
-      description: data.description,
-      category: data.category,
-      fileType: data.fileType,
-      fileSize: data.fileSize,
-      isStudentNote: data.isStudentNote || false,
-      attachments: data.attachments
-        ? (data.attachments as Prisma.InputJsonValue)
-        : undefined,
-      links: data.links ? (data.links as Prisma.InputJsonValue) : undefined,
-    },
-    include: {
-      uploader: {
-        select: resourceUploaderSelect,
+  prisma.$transaction(async (tx) => {
+    await assertActiveHubLocked(tx, hubId, archivedMessage);
+
+    return tx.resource.create({
+      data: {
+        hubId,
+        uploaderId: userId,
+        title: data.title,
+        driveUrl: data.driveUrl || "https://drive.google.com",
+        description: data.description,
+        category: data.category,
+        fileType: data.fileType,
+        fileSize: data.fileSize,
+        isStudentNote: data.isStudentNote || false,
+        attachments: data.attachments
+          ? (data.attachments as Prisma.InputJsonValue)
+          : undefined,
+        links: data.links ? (data.links as Prisma.InputJsonValue) : undefined,
       },
-    },
+      include: {
+        uploader: {
+          select: resourceUploaderSelect,
+        },
+      },
+    });
   });
 
 export const findResourceById = (resourceId: string) =>
@@ -48,9 +76,25 @@ export const findResourceById = (resourceId: string) =>
     },
   });
 
-export const deleteResourceById = (resourceId: string) =>
-  prisma.resource.delete({
-    where: { id: resourceId },
+export const deleteResourceById = (
+  hubId: string,
+  resourceId: string,
+  archivedMessage: string,
+) =>
+  prisma.$transaction(async (tx) => {
+    await assertActiveHubLocked(tx, hubId, archivedMessage);
+
+    const existing = await tx.resource.findFirst({
+      where: { id: resourceId, hubId },
+      select: { id: true },
+    });
+    if (!existing) {
+      throw new AppError("Resource not found", 404);
+    }
+
+    return tx.resource.delete({
+      where: { id: resourceId },
+    });
   });
 
 export const findResourcesByHubId = (

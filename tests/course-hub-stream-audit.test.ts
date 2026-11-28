@@ -29,10 +29,7 @@ import {
   commentAnnouncementSchema,
   commentParamSchema,
   createAnnouncementSchema,
-  createDiscussionSchema,
   getAnnouncementsQuerySchema,
-  hubContentParamSchema,
-  replyDiscussionSchema,
   updateAnnouncementCommentSchema,
   updateAnnouncementSchema,
 } from "../src/modules/hub/content/content.schema";
@@ -44,7 +41,6 @@ import {
 const VALID_HUB_ID = "11111111-1111-4111-8111-111111111111";
 const VALID_ANNOUNCEMENT_ID = "22222222-2222-4222-8222-222222222222";
 const VALID_COMMENT_ID = "33333333-3333-4333-8333-333333333333";
-const VALID_DISCUSSION_ID = "44444444-4444-4444-8444-444444444444";
 
 function readApiFile(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), "utf8");
@@ -97,7 +93,10 @@ test("API-15/16: Stream domain enforces safe HTTP(S) URLs and HTML sanitization"
 
 test("API-16: Stream Zod schemas enforce strict UUID params, bounded query, and safe URLs", () => {
   assert.equal(
-    hubContentParamSchema.safeParse({ params: { id: "bad-id" } }).success,
+    getAnnouncementsQuerySchema.safeParse({
+      params: { id: "bad-id" },
+      query: {},
+    }).success,
     false,
   );
   assert.equal(
@@ -195,22 +194,6 @@ test("API-16: Stream Zod schemas enforce strict UUID params, bounded query, and 
     }).success,
     true,
   );
-
-  assert.equal(
-    createDiscussionSchema.safeParse({
-      params: { id: VALID_HUB_ID },
-      body: { title: "Question", content: "Details here" },
-    }).success,
-    true,
-  );
-
-  assert.equal(
-    replyDiscussionSchema.safeParse({
-      params: { id: VALID_HUB_ID, discussionId: VALID_DISCUSSION_ID },
-      body: { content: "Helpful answer" },
-    }).success,
-    true,
-  );
 });
 
 test("API-8: content rate limiters isolate per-user quotas behind shared campus NAT IP", async () => {
@@ -272,36 +255,45 @@ test("API-6 & Stream contract: read guards, cross-hub IDOR checks, archived lock
   const schemaSrc = readApiFile("src/modules/hub/content/content.schema.ts");
   const prismaSrc = readApiFile("prisma/schema/hub.prisma");
 
-  // No legacy /content/ route aliases or circular hub.routes imports
+  const domainSrc = readApiFile("src/modules/hub/content/content.domain.ts");
+
+  // No legacy /content/ route aliases, circular hub.routes imports, or unused /discussions endpoints
   assert.equal(routesSrc.includes("/content/"), false);
   assert.equal(routesSrc.includes("hub.routes"), false);
+  assert.equal(routesSrc.includes("/discussions"), false);
+  assert.equal(controllerSrc.includes("Discussion"), false);
+  assert.equal(serviceSrc.includes("Discussion"), false);
+  assert.equal(repoSrc.includes("Discussion"), false);
+  assert.equal(schemaSrc.includes("Discussion"), false);
+  assert.equal(domainSrc.includes("DISCUSSION"), false);
   assert.match(routesSrc, /validateRequest\(getAnnouncementsQuerySchema\)/);
   assert.match(routesSrc, /validateRequest\(announcementParamSchema\)/);
   assert.match(routesSrc, /validateRequest\(commentParamSchema\)/);
-  assert.match(routesSrc, /validateRequest\(hubContentParamSchema\)/);
 
   // Dead createAnnouncementComment removed everywhere
   assert.equal(controllerSrc.includes("createAnnouncementComment"), false);
   assert.equal(serviceSrc.includes("export const createAnnouncementComment"), false);
   assert.equal(schemaSrc.includes("createAnnouncementCommentSchema"), false);
 
-  // Membership, cross-hub IDOR, and archived hub locks verified
+  // Membership, cross-hub IDOR, row locking, caching, and archived hub locks verified
   assert.match(serviceSrc, /getAnnouncements[\s\S]*?verifyHubRole\(userId,\s*hubId,\s*\["TEACHER",\s*"CR",\s*"STUDENT",\s*"ADMIN"\]\)/);
-  assert.match(serviceSrc, /getDiscussions[\s\S]*?verifyHubRole\(userId,\s*hubId,\s*\["TEACHER",\s*"CR",\s*"STUDENT",\s*"ADMIN"\]\)/);
+  assert.match(serviceSrc, /getAnnouncements[\s\S]*?appCache\.getOrSet/);
   assert.match(serviceSrc, /editAnnouncementComment[\s\S]*?verifyHubRole\(userId,\s*hubId,\s*\["TEACHER",\s*"CR",\s*"STUDENT"\]\)/);
   assert.match(serviceSrc, /removeAnnouncementComment[\s\S]*?verifyHubRole\(userId,\s*hubId,\s*\["TEACHER",\s*"CR",\s*"STUDENT"\]\)/);
   assert.match(serviceSrc, /updateAnnouncement[\s\S]*?verifyHubRole\(userId,\s*hubId,\s*\["TEACHER",\s*"CR"\]\)/);
   assert.match(serviceSrc, /deleteAnnouncement[\s\S]*?verifyHubRole\(userId,\s*hubId,\s*\["TEACHER",\s*"CR"\]\)/);
-  assert.match(serviceSrc, /discussion\.hubId !== hubId/);
   assert.match(serviceSrc, /announcement\.hubId !== hubId/);
 
   const assertActiveHubCount = (serviceSrc.match(/assertActiveHub\(/g) || []).length;
   assert.ok(
-    assertActiveHubCount >= 8,
-    `Expected assertActiveHub on all 8 content mutations, got ${assertActiveHubCount}`,
+    assertActiveHubCount >= 6,
+    `Expected assertActiveHub on all 6 announcement/comment mutations, got ${assertActiveHubCount}`,
   );
 
-  // Repository bounds and index
+  // Repository bounds, FOR UPDATE row-lock transaction, and index
+  assert.match(repoSrc, /assertActiveHubLocked/);
+  assert.match(repoSrc, /FOR UPDATE/);
+  assert.match(repoSrc, /MAX_REPLIES_PER_COMMENT/);
   assert.ok(repoSrc.includes(String(DEFAULT_ANNOUNCEMENTS_LIMIT)) || repoSrc.includes("DEFAULT_ANNOUNCEMENTS_LIMIT"));
   assert.match(repoSrc, /isActive:\s*true/);
   assert.equal(repoSrc.includes("as any"), false);

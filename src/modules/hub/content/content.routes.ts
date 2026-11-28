@@ -10,10 +10,7 @@ import {
   commentAnnouncementSchema,
   commentParamSchema,
   createAnnouncementSchema,
-  createDiscussionSchema,
   getAnnouncementsQuerySchema,
-  hubContentParamSchema,
-  replyDiscussionSchema,
   updateAnnouncementCommentSchema,
   updateAnnouncementSchema,
 } from "./content.schema";
@@ -22,9 +19,6 @@ import {
   updateAnnouncement,
   deleteAnnouncement,
   getAnnouncements,
-  createDiscussion,
-  replyDiscussion,
-  getDiscussions,
   commentAnnouncement,
   updateAnnouncementComment,
   deleteAnnouncementComment,
@@ -51,7 +45,7 @@ export const contentInteractionLimiter = rateLimit({
   message: {
     success: false,
     message:
-      "Too many comments or discussion posts. Please wait a few minutes before trying again.",
+      "Too many comments or interactions. Please wait a few minutes before trying again.",
   },
 });
 
@@ -103,27 +97,6 @@ router.delete(
   contentInteractionLimiter,
   validateRequest(commentParamSchema),
   deleteAnnouncementComment,
-);
-
-router.post(
-  "/:id/discussions",
-  requireAuth,
-  contentInteractionLimiter,
-  validateRequest(createDiscussionSchema),
-  createDiscussion,
-);
-router.get(
-  "/:id/discussions",
-  requireAuth,
-  validateRequest(hubContentParamSchema),
-  getDiscussions,
-);
-router.post(
-  "/:id/discussions/:discussionId/reply",
-  requireAuth,
-  contentInteractionLimiter,
-  validateRequest(replyDiscussionSchema),
-  replyDiscussion,
 );
 
 export const contentRoutes = router;

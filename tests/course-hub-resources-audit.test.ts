@@ -324,7 +324,14 @@ test("API-6 & Resources contract: read/write RBAC, archived lock, upload rollbac
   assert.equal((serviceSrc.match(/assertActiveHub\(/g) || []).length, 2);
   assert.match(serviceSrc, /canRoleDeleteResource/);
   assert.match(serviceSrc, /invalidateHubCaches\(hubId\)/);
+  assert.match(serviceSrc, /getResourcesService[\s\S]*?appCache\.getOrSet/);
+  assert.equal(serviceSrc.includes("deleteFileFromCloudinary"), false);
+  assert.equal(serviceSrc.includes("cloudinary"), false);
 
+  assert.match(repoSrc, /assertActiveHubLocked/);
+  assert.match(repoSrc, /FOR UPDATE/);
+  assert.match(repoSrc, /prisma\.\$transaction/);
+  assert.match(repoSrc, /where:\s*\{\s*id:\s*resourceId,\s*hubId\s*\}/);
   assert.ok(repoSrc.includes(String(MAX_HUB_RESOURCES_LIST)) || repoSrc.includes("MAX_HUB_RESOURCES_LIST"));
   assert.equal(repoSrc.includes("as any"), false);
   assert.equal(uploadControllerSrc.includes('await import("./upload.service")'), false);

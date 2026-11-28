@@ -18,17 +18,9 @@ export const createAnnouncement = catchAsync(
 export const getAnnouncements = catchAsync(
   async (req: Request, res: Response) => {
     const page =
-      typeof req.query.page === "number"
-        ? req.query.page
-        : req.query.page
-          ? Number(req.query.page)
-          : undefined;
+      req.query.page !== undefined ? Number(req.query.page) : undefined;
     const limit =
-      typeof req.query.limit === "number"
-        ? req.query.limit
-        : req.query.limit
-          ? Number(req.query.limit)
-          : undefined;
+      req.query.limit !== undefined ? Number(req.query.limit) : undefined;
 
     const result = await contentService.getAnnouncements(
       req.user.id,
@@ -70,39 +62,6 @@ export const deleteAnnouncement = catchAsync(
       req.params.announcementId as string,
     );
     res.status(200).json({ success: true, message: "Announcement deleted" });
-  },
-);
-
-export const createDiscussion = catchAsync(
-  async (req: Request, res: Response) => {
-    const data = await contentService.createDiscussion(
-      req.user.id,
-      req.params.id as string,
-      req.body,
-    );
-    res.status(201).json({ success: true, message: "Discussion posted", data });
-  },
-);
-
-export const replyDiscussion = catchAsync(
-  async (req: Request, res: Response) => {
-    const data = await contentService.replyToDiscussion(
-      req.user.id,
-      req.params.id as string,
-      req.params.discussionId as string,
-      req.body.content,
-    );
-    res.status(201).json({ success: true, message: "Reply posted", data });
-  },
-);
-
-export const getDiscussions = catchAsync(
-  async (req: Request, res: Response) => {
-    const data = await contentService.getDiscussions(
-      req.user.id,
-      req.params.id as string,
-    );
-    res.status(200).json({ success: true, data });
   },
 );
 

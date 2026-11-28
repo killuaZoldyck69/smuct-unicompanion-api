@@ -11,9 +11,6 @@ import { isSafeHubHttpUrl } from "../hub-attachments";
 export const MAX_ANNOUNCEMENT_PLAIN_LENGTH = 2000;
 export const MAX_ANNOUNCEMENT_HTML_LENGTH = 12000;
 export const MAX_COMMENT_LENGTH = 500;
-export const MAX_DISCUSSION_TITLE_LENGTH = 200;
-export const MAX_DISCUSSION_CONTENT_LENGTH = 3000;
-export const MAX_DISCUSSION_REPLY_LENGTH = 2000;
 export const MAX_ANNOUNCEMENT_ATTACHMENTS = 5;
 export const MAX_ANNOUNCEMENT_LINKS = 5;
 export const MAX_LINK_TITLE_LENGTH = 200;
@@ -22,8 +19,6 @@ export const DEFAULT_ANNOUNCEMENTS_LIMIT = 50;
 export const MAX_ANNOUNCEMENTS_LIMIT = 100;
 export const MAX_COMMENTS_PER_ANNOUNCEMENT = 100;
 export const MAX_REPLIES_PER_COMMENT = 50;
-export const MAX_DISCUSSIONS_LIMIT = 50;
-export const MAX_DISCUSSION_REPLIES = 100;
 
 const ALLOWED_TAGS = [
   "p",

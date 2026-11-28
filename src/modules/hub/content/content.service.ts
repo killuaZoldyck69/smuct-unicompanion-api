@@ -4,23 +4,24 @@ import {
   invalidateHubCaches,
   verifyHubRole,
 } from "../hub.service";
+import { appCache } from "../../../lib/cache";
 import { AppError } from "../../../utils/AppError";
 import * as contentRepository from "./content.repository";
 import {
   CreateAnnouncementPayload,
   UpdateAnnouncementPayload,
-  CreateDiscussionPayload,
 } from "./content.schema";
 import {
+  DEFAULT_ANNOUNCEMENTS_LIMIT,
+  MAX_ANNOUNCEMENTS_LIMIT,
   MAX_COMMENT_LENGTH,
-  MAX_DISCUSSION_CONTENT_LENGTH,
-  MAX_DISCUSSION_REPLY_LENGTH,
-  MAX_DISCUSSION_TITLE_LENGTH,
   sanitizePlainTextInput,
   validateAndSanitizeAnnouncementContent,
 } from "./content.domain";
 import { assertNoNewCloudinaryAttachments } from "../hub-attachments";
 import { createHubNotifications } from "../../notification/notification.service";
+
+const ANNOUNCEMENTS_CACHE_TTL_SECONDS = 45;
 
 export const createAnnouncement = async (
   userId: string,
@@ -28,10 +29,9 @@ export const createAnnouncement = async (
   data: CreateAnnouncementPayload,
 ) => {
   await verifyHubRole(userId, hubId, ["TEACHER", "CR"]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and cannot receive new announcements.",
-  );
+  const archivedMessage =
+    "Archived Course Hubs are read-only and cannot receive new announcements.";
+  await assertActiveHub(hubId, archivedMessage);
 
   const sanitized = validateAndSanitizeAnnouncementContent(data.content);
   if (sanitized.error || !sanitized.cleanHtml || !sanitized.plainText) {
@@ -52,6 +52,7 @@ export const createAnnouncement = async (
       attachedLinkUrl: data.attachedLinkUrl?.trim() || null,
       attachedLinkTitle: data.attachedLinkTitle?.trim() || null,
     },
+    archivedMessage,
   );
 
   invalidateHubCaches(hubId);
@@ -78,10 +79,9 @@ export const updateAnnouncement = async (
   data: UpdateAnnouncementPayload,
 ) => {
   const member = await verifyHubRole(userId, hubId, ["TEACHER", "CR"]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and announcements cannot be edited.",
-  );
+  const archivedMessage =
+    "Archived Course Hubs are read-only and announcements cannot be edited.";
+  await assertActiveHub(hubId, archivedMessage);
 
   const announcement =
     await contentRepository.findAnnouncementById(announcementId);
@@ -125,6 +125,7 @@ export const updateAnnouncement = async (
         attachedLinkTitle: data.attachedLinkTitle?.trim() || null,
       }),
     },
+    archivedMessage,
   );
 
   invalidateHubCaches(hubId);
@@ -137,10 +138,9 @@ export const deleteAnnouncement = async (
   announcementId: string,
 ) => {
   const member = await verifyHubRole(userId, hubId, ["TEACHER", "CR"]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and announcements cannot be deleted.",
-  );
+  const archivedMessage =
+    "Archived Course Hubs are read-only and announcements cannot be deleted.";
+  await assertActiveHub(hubId, archivedMessage);
 
   const announcement =
     await contentRepository.findAnnouncementById(announcementId);
@@ -157,8 +157,11 @@ export const deleteAnnouncement = async (
     );
   }
 
-  const deleted =
-    await contentRepository.deleteHubAnnouncement(announcementId);
+  const deleted = await contentRepository.deleteHubAnnouncement(
+    hubId,
+    announcementId,
+    archivedMessage,
+  );
   invalidateHubCaches(hubId);
   return deleted;
 };
@@ -169,90 +172,17 @@ export const getAnnouncements = async (
   pagination?: { page?: number; limit?: number },
 ) => {
   await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT", "ADMIN"]);
-  return contentRepository.findAnnouncementsByHubId(hubId, pagination);
-};
+  const limit = pagination?.limit
+    ? Math.max(1, Math.min(MAX_ANNOUNCEMENTS_LIMIT, pagination.limit))
+    : DEFAULT_ANNOUNCEMENTS_LIMIT;
+  const page = pagination?.page ? Math.max(1, pagination.page) : 1;
+  const cacheKey = `hub:${hubId}:announcements:p=${page}:l=${limit}`;
 
-export const createDiscussion = async (
-  userId: string,
-  hubId: string,
-  data: CreateDiscussionPayload,
-) => {
-  await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT"]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and discussions are disabled.",
+  return appCache.getOrSet(
+    cacheKey,
+    () => contentRepository.findAnnouncementsByHubId(hubId, { page, limit }),
+    ANNOUNCEMENTS_CACHE_TTL_SECONDS,
   );
-
-  const cleanTitle = sanitizePlainTextInput(
-    data.title,
-    MAX_DISCUSSION_TITLE_LENGTH,
-    "Discussion title",
-  );
-  if (cleanTitle.error || !cleanTitle.cleanText) {
-    throw new AppError(cleanTitle.error || "Discussion title is required.", 400);
-  }
-
-  const cleanContent = sanitizePlainTextInput(
-    data.content,
-    MAX_DISCUSSION_CONTENT_LENGTH,
-    "Discussion content",
-  );
-  if (cleanContent.error || !cleanContent.cleanText) {
-    throw new AppError(
-      cleanContent.error || "Discussion content cannot be empty.",
-      400,
-    );
-  }
-
-  const created = await contentRepository.createHubDiscussion(userId, hubId, {
-    title: cleanTitle.cleanText,
-    content: cleanContent.cleanText,
-  });
-  invalidateHubCaches(hubId);
-  return created;
-};
-
-export const replyToDiscussion = async (
-  userId: string,
-  hubId: string,
-  discussionId: string,
-  content: string,
-) => {
-  await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT"]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and replies are disabled.",
-  );
-
-  const discussion = await contentRepository.findDiscussionById(discussionId);
-  if (!discussion || discussion.hubId !== hubId) {
-    throw new AppError("Discussion not found in this Course Hub.", 404);
-  }
-
-  const cleanReply = sanitizePlainTextInput(
-    content,
-    MAX_DISCUSSION_REPLY_LENGTH,
-    "Reply content",
-  );
-  if (cleanReply.error || !cleanReply.cleanText) {
-    throw new AppError(
-      cleanReply.error || "Reply content cannot be empty.",
-      400,
-    );
-  }
-
-  const created = await contentRepository.createDiscussionReply(
-    userId,
-    discussionId,
-    cleanReply.cleanText,
-  );
-  invalidateHubCaches(hubId);
-  return created;
-};
-
-export const getDiscussions = async (userId: string, hubId: string) => {
-  await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT", "ADMIN"]);
-  return contentRepository.findDiscussionsByHubId(hubId);
 };
 
 export const commentOnAnnouncement = async (
@@ -268,10 +198,9 @@ export const commentOnAnnouncement = async (
     await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT"]);
   }
 
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and comments are disabled.",
-  );
+  const archivedMessage =
+    "Archived Course Hubs are read-only and comments are disabled.";
+  await assertActiveHub(hubId, archivedMessage);
 
   const announcement =
     await contentRepository.findAnnouncementById(announcementId);
@@ -307,6 +236,7 @@ export const commentOnAnnouncement = async (
     hubId,
     announcementId,
     cleanComment.cleanText,
+    archivedMessage,
     parentId,
   );
 
@@ -322,10 +252,9 @@ export const editAnnouncementComment = async (
   content: string,
 ) => {
   await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT"]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and comments cannot be edited.",
-  );
+  const archivedMessage =
+    "Archived Course Hubs are read-only and comments cannot be edited.";
+  await assertActiveHub(hubId, archivedMessage);
 
   const announcement =
     await contentRepository.findAnnouncementById(announcementId);
@@ -356,8 +285,10 @@ export const editAnnouncementComment = async (
 
   const updated = await contentRepository.updateAnnouncementComment(
     hubId,
+    announcementId,
     commentId,
     cleanComment.cleanText,
+    archivedMessage,
   );
 
   invalidateHubCaches(hubId);
@@ -371,10 +302,9 @@ export const removeAnnouncementComment = async (
   commentId: string,
 ) => {
   const member = await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT"]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and comments cannot be deleted.",
-  );
+  const archivedMessage =
+    "Archived Course Hubs are read-only and comments cannot be deleted.";
+  await assertActiveHub(hubId, archivedMessage);
 
   const announcement =
     await contentRepository.findAnnouncementById(announcementId);
@@ -393,7 +323,12 @@ export const removeAnnouncementComment = async (
     throw new AppError("You can only delete your own comments", 403);
   }
 
-  await contentRepository.deleteAnnouncementComment(commentId);
+  await contentRepository.deleteAnnouncementComment(
+    hubId,
+    announcementId,
+    commentId,
+    archivedMessage,
+  );
 
   invalidateHubCaches(hubId);
   return { success: true };
