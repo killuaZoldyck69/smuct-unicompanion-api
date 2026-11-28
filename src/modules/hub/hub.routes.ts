@@ -72,6 +72,17 @@ export const classNoticeWriteLimiter = rateLimit({
   },
 });
 
+export const hubTeachersReadLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 60,
+  keyGenerator: createUserKeyGenerator("hub-teachers"),
+  message: {
+    success: false,
+    message:
+      "Too many faculty directory searches. Please wait a moment and try again.",
+  },
+});
+
 // --- Core Hub Routes ---
 router.post(
   "/",
@@ -90,6 +101,7 @@ router.post(
 router.get(
   "/teachers",
   requireAuth,
+  hubTeachersReadLimiter,
   validateRequest(getAvailableTeachersQuerySchema),
   getAvailableTeachers,
 );

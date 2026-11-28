@@ -52,9 +52,16 @@ test("renderTermsOfServiceHtml includes Terms of Service and contact email", () 
   assert.equal(html.includes("mailto:support@smuct.example"), true);
 });
 
-test("src/app.ts mounts publicPagesRoutes at root path", () => {
+test("src/app.ts mounts publicPagesRoutes at root path with HTML security headers", () => {
   const appPath = path.resolve(import.meta.dirname, "../src/app.ts");
   const source = fs.readFileSync(appPath, "utf8");
   assert.equal(source.includes("publicPagesRoutes"), true);
   assert.equal(source.includes('app.use("/", publicPagesRoutes)'), true);
+
+  const routesPath = path.resolve(
+    import.meta.dirname,
+    "../src/modules/public-pages/public-pages.routes.ts",
+  );
+  const routesSrc = fs.readFileSync(routesPath, "utf8");
+  assert.equal(routesSrc.includes("applyHtmlSecurityHeaders"), true);
 });

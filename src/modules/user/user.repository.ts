@@ -130,22 +130,60 @@ export const updateGoogleDriveConnectionStatus = async (
   userId: string,
   isConnected: boolean,
   email?: string | null,
-) => {
-  const result = await prisma.user.updateMany({
+): Promise<{ isConnected: boolean; email: string | null; changed: boolean }> => {
+  const existing = await prisma.user.findUnique({
     where: { id: userId },
-    data: {
-      googleDriveConnected: isConnected,
-      googleDriveEmail: isConnected ? (email ?? null) : null,
-      ...(!isConnected
-        ? {
-            googleDriveName: null,
-            googleDriveAvatarUrl: null,
-            googleDriveRefreshTokenEnc: null,
-          }
-        : {}),
+    select: {
+      googleDriveConnected: true,
+      googleDriveEmail: true,
+      googleDriveRefreshTokenEnc: true,
     },
   });
-  return result.count > 0;
+  if (!existing) {
+    return { isConnected: false, email: null, changed: false };
+  }
+
+  // Derive connection truth from the server-stored OAuth refresh token;
+  // never clear googleDriveRefreshTokenEnc or spoof true without a token.
+  if (!existing.googleDriveRefreshTokenEnc) {
+    if (existing.googleDriveConnected || existing.googleDriveEmail !== null) {
+      await prisma.user.updateMany({
+        where: { id: userId },
+        data: {
+          googleDriveConnected: false,
+          googleDriveEmail: null,
+          googleDriveName: null,
+          googleDriveAvatarUrl: null,
+        },
+      });
+      return { isConnected: false, email: null, changed: true };
+    }
+    return { isConnected: false, email: null, changed: false };
+  }
+
+  const nextEmail = isConnected
+    ? (email ?? existing.googleDriveEmail ?? null)
+    : existing.googleDriveEmail ?? null;
+  const nextConnected = existing.googleDriveConnected || isConnected;
+  const changed =
+    existing.googleDriveConnected !== nextConnected ||
+    existing.googleDriveEmail !== nextEmail;
+
+  if (changed) {
+    await prisma.user.updateMany({
+      where: { id: userId },
+      data: {
+        googleDriveConnected: nextConnected,
+        googleDriveEmail: nextEmail,
+      },
+    });
+  }
+
+  return {
+    isConnected: nextConnected,
+    email: nextEmail,
+    changed,
+  };
 };
 
 export const setUserRestrictedById = async (id: string, isRestricted: boolean) => {
@@ -207,6 +245,7 @@ export const executeSelfAccountDeletionTx = async (
         role: true,
         isRestricted: true,
         image: true,
+        googleDriveRefreshTokenEnc: true,
         studentProfile: {
           select: { studentId: true },
         },
@@ -266,6 +305,7 @@ export const executeSelfAccountDeletionTx = async (
     return {
       deletedUserId: userId,
       previousImage: user!.image,
+      previousDriveRefreshTokenEnc: user!.googleDriveRefreshTokenEnc,
       isPermanentlyBlocked: maxPermanent,
     };
   });

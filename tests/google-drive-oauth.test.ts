@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 
 process.env.DATABASE_URL ??= "postgresql://user:pass@localhost:5432/testdb";
 process.env.DIRECT_URL ??= "postgresql://user:pass@localhost:5432/testdb";
@@ -12,6 +14,7 @@ process.env.NODE_ENV ??= "test";
 
 import {
   appendHashParams,
+  createPkcePair,
   decryptDriveToken,
   encryptDriveToken,
   isAllowedDriveReturnUrl,
@@ -90,6 +93,19 @@ test("isAllowedDriveReturnUrl permits APK, Expo Go LAN/tunnel, and configured we
   assert.equal(isAllowedDriveReturnUrl("https://evil.example.com/steal", opts), false);
   assert.equal(isAllowedDriveReturnUrl("exp://evil.example.com/--/steal", opts), false);
   assert.equal(isAllowedDriveReturnUrl("javascript:alert(1)", opts), false);
+  assert.equal(isAllowedDriveReturnUrl("smuct-unicompanion://admin", opts), false);
+  assert.equal(
+    isAllowedDriveReturnUrl("exp://192.168.0.104:8081/--/other-route", opts),
+    false,
+  );
+  assert.equal(
+    isAllowedDriveReturnUrl("https://unicompanion.example.com/other", opts),
+    false,
+  );
+  assert.equal(
+    isAllowedDriveReturnUrl("https://user:pass@unicompanion.example.com/oauth/google-drive", opts),
+    false,
+  );
 });
 
 test("appendHashParams appends OAuth callback params without losing path or existing hash", () => {
@@ -100,4 +116,46 @@ test("appendHashParams appends OAuth callback params without losing path or exis
     }),
     "smuct-unicompanion://oauth/google-drive#drive_connected=1&email=student%40example.com",
   );
+});
+
+test("createPkcePair and Batch 1 Drive OAuth hardening guards hold across service, controller, and user lifecycle", () => {
+  const pair1 = createPkcePair();
+  const pair2 = createPkcePair();
+  assert.equal(pair1.codeVerifier.length >= 43, true);
+  assert.equal(pair1.codeChallenge.length >= 43, true);
+  assert.notEqual(pair1.codeVerifier, pair1.codeChallenge);
+  assert.notEqual(pair1.codeVerifier, pair2.codeVerifier);
+
+  const driveServiceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/google-drive/google-drive.service.ts"),
+    "utf8",
+  );
+  assert.equal(driveServiceSrc.includes("code_challenge_method"), true);
+  assert.equal(driveServiceSrc.includes("code_verifier"), true);
+  assert.equal(driveServiceSrc.includes("gdrive:oauth:nonce:"), true);
+  assert.equal(driveServiceSrc.includes("existing.isRestricted"), true);
+  assert.equal(driveServiceSrc.includes("revokeEncryptedDriveTokenBestEffort"), true);
+
+  const driveControllerSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/google-drive/google-drive.controller.ts"),
+    "utf8",
+  );
+  assert.equal(driveControllerSrc.includes("applyHtmlSecurityHeaders"), true);
+  assert.equal(driveControllerSrc.includes('setHeader("Referrer-Policy", "no-referrer")'), true);
+
+  const userSvcSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/user/user.service.ts"),
+    "utf8",
+  );
+  assert.equal(userSvcSrc.includes("revokeEncryptedDriveTokenBestEffort"), true);
+
+  const userRepoSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/user/user.repository.ts"),
+    "utf8",
+  );
+  const statusFn = userRepoSrc.slice(
+    userRepoSrc.indexOf("export const updateGoogleDriveConnectionStatus"),
+    userRepoSrc.indexOf("export const setUserRestrictedById"),
+  );
+  assert.equal(statusFn.includes("googleDriveRefreshTokenEnc: null"), false);
 });

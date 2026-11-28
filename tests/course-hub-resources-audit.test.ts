@@ -328,6 +328,11 @@ test("API-6 & Resources contract: read/write RBAC, archived lock, upload rollbac
   assert.ok(repoSrc.includes(String(MAX_HUB_RESOURCES_LIST)) || repoSrc.includes("MAX_HUB_RESOURCES_LIST"));
   assert.equal(repoSrc.includes("as any"), false);
   assert.equal(uploadControllerSrc.includes('await import("./upload.service")'), false);
-  assert.match(uploadServiceSrc, /uploadMultipleFilesService[\s\S]*Promise\.allSettled/);
+
+  const uploadRoutesSrc = readApiFile("src/modules/upload/upload.routes.ts");
+  assert.equal(uploadRoutesSrc.includes('"/file"'), false);
+  assert.equal(uploadRoutesSrc.includes('"/files"'), false);
+  assert.equal(uploadRoutesSrc.includes("as any"), false);
+  assert.equal(uploadServiceSrc.includes("uploadMultipleFilesService"), false);
   assert.match(prismaSrc, /model Resource[\s\S]*@@index\(\[hubId, createdAt\]\)/);
 });

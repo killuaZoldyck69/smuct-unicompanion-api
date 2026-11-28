@@ -10,8 +10,6 @@ import { ALLOWED_IMAGE_MIME_TYPES } from "./upload.service";
 import {
   uploadSingleImage,
   uploadMultipleImages,
-  uploadSingleFile,
-  uploadMultipleFiles,
   deleteUploadedFile,
 } from "./upload.controller";
 
@@ -48,15 +46,6 @@ const imageUpload = multer({
   },
 });
 
-// Document/generic file endpoints keep higher cap with tighter file count
-const upload = multer({
-  storage,
-  limits: {
-    fileSize: 25 * 1024 * 1024, // 25MB
-    files: 6,
-  },
-});
-
 const singleImageUpload = imageUpload.fields([
   { name: "image", maxCount: 1 },
   { name: "file", maxCount: 1 },
@@ -64,11 +53,6 @@ const singleImageUpload = imageUpload.fields([
 
 const multipleImageUpload = imageUpload.fields([
   { name: "images", maxCount: 4 },
-]);
-
-const singleUpload = upload.fields([
-  { name: "image", maxCount: 1 },
-  { name: "file", maxCount: 1 },
 ]);
 
 const normalizeSingleFile = (
@@ -87,11 +71,6 @@ const normalizeSingleFile = (
   next();
 };
 
-const multipleUpload = upload.fields([
-  { name: "images", maxCount: 6 },
-  { name: "files", maxCount: 6 },
-]);
-
 const normalizeMultipleFiles = (
   req: Request,
   _res: Response,
@@ -99,10 +78,7 @@ const normalizeMultipleFiles = (
 ) => {
   const files = req.files as Record<string, Express.Multer.File[]> | undefined;
   if (files) {
-    (req as any).files = [
-      ...(files["images"] || []),
-      ...(files["files"] || []),
-    ];
+    req.files = [...(files["images"] || [])];
   }
   next();
 };
@@ -129,27 +105,7 @@ router.post(
   uploadMultipleImages,
 );
 
-// POST /api/upload/file - Upload single file/document
-router.post(
-  "/file",
-  requireAuth,
-  uploadRateLimiter,
-  singleUpload,
-  normalizeSingleFile,
-  uploadSingleFile,
-);
-
-// POST /api/upload/files - Upload up to 6 files/documents
-router.post(
-  "/files",
-  requireAuth,
-  uploadRateLimiter,
-  multipleUpload,
-  normalizeMultipleFiles,
-  uploadMultipleFiles,
-);
-
-// POST /api/upload/delete - Delete file/document or image from Cloudinary
+// POST /api/upload/delete - Delete image from Cloudinary
 router.post("/delete", requireAuth, uploadRateLimiter, deleteUploadedFile);
 
 export const uploadRoutes = router;

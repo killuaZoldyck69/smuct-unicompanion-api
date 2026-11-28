@@ -45,39 +45,22 @@ const hubMemberUserSelect = {
   },
 } satisfies Prisma.UserSelect;
 
-// Normalize legacy database rows while the TA-removal migration is pending.
-const normalizeHubRole = (role: string): HubRole => {
-  switch (role) {
-    case "TEACHER":
-      return HubRole.TEACHER;
-    case "CR":
-      return HubRole.CR;
-    case "STUDENT":
-    case "TA":
-      return HubRole.STUDENT;
-    default:
-      throw new Error(`Unexpected Course Hub membership role: ${role}`);
-  }
-};
-
-export const findHubMember = async (userId: string, hubId: string) => {
-  const [member] = await prisma.$queryRaw<
-    Array<{
-      id: string;
-      userId: string;
-      hubId: string;
-      role: string;
-      isActive: boolean;
-    }>
-  >`
-    SELECT id, "userId", "hubId", "role"::text AS role, "isActive"
-    FROM "HubMember"
-    WHERE "userId" = ${userId} AND "hubId" = ${hubId}
-    LIMIT 1
-  `;
-
-  return member ? { ...member, role: normalizeHubRole(member.role) } : null;
-};
+export const findHubMember = (userId: string, hubId: string) =>
+  prisma.hubMember.findUnique({
+    where: {
+      userId_hubId: {
+        userId,
+        hubId,
+      },
+    },
+    select: {
+      id: true,
+      userId: true,
+      hubId: true,
+      role: true,
+      isActive: true,
+    },
+  });
 
 export interface FindAvailableTeachersQuery {
   search?: string;
@@ -108,7 +91,6 @@ export const findAvailableTeachers = async (
     where.OR = [
       { name: { contains: s, mode: "insensitive" } },
       { email: { contains: s, mode: "insensitive" } },
-      { phoneNumber: { contains: s, mode: "insensitive" } },
       {
         teacherProfile: {
           OR: [
@@ -552,56 +534,19 @@ export const findAllHubsForAdmin = async (
   }));
 };
 
-export const findHubWithMembersAndDetails = async (hubId: string) => {
-  const [hub, legacyMembers] = await Promise.all([
-    prisma.courseHub.findUnique({
-      where: { id: hubId },
-      include: {
-        members: {
-          where: {
-            isActive: true,
-            role: { in: [HubRole.TEACHER, HubRole.CR, HubRole.STUDENT] },
-          },
-          orderBy: { id: "asc" as const },
-          take: 300,
-          include: { user: { select: hubMemberUserSelect } },
-        },
-        classNotices: buildActiveClassNoticesQuery(),
+export const findHubWithMembersAndDetails = (hubId: string) =>
+  prisma.courseHub.findUnique({
+    where: { id: hubId },
+    include: {
+      members: {
+        where: { isActive: true },
+        orderBy: { id: "asc" as const },
+        take: 300,
+        include: { user: { select: hubMemberUserSelect } },
       },
-    }),
-    prisma.$queryRaw<
-      Array<{
-        id: string;
-        userId: string;
-        hubId: string;
-        isActive: boolean;
-      }>
-    >`
-      SELECT id, "userId", "hubId", "isActive"
-      FROM "HubMember"
-      WHERE "hubId" = ${hubId} AND "isActive" = true AND "role"::text = 'TA'
-    `,
-  ]);
-
-  if (!hub || legacyMembers.length === 0) return hub;
-
-  const legacyUsers = await prisma.user.findMany({
-    where: { id: { in: legacyMembers.map((member) => member.userId) } },
-    select: hubMemberUserSelect,
+      classNotices: buildActiveClassNoticesQuery(),
+    },
   });
-  const usersById = new Map(legacyUsers.map((user) => [user.id, user]));
-
-  const migratedMembers = legacyMembers.map((member) => {
-    const user = usersById.get(member.userId);
-    if (!user) {
-      throw new Error(`Course Hub member ${member.id} has no associated user`);
-    }
-
-    return { ...member, role: HubRole.STUDENT, user };
-  });
-
-  return { ...hub, members: [...hub.members, ...migratedMembers] };
-};
 
 const toPrismaJson = (value: unknown): Prisma.InputJsonValue =>
   value as Prisma.InputJsonValue;
@@ -617,9 +562,11 @@ export const updateHubAtomic = (
         id: string;
         isArchived: boolean;
         termExams: Prisma.JsonValue | null;
+        meetUrl: string | null;
+        isClassLive: boolean;
       }>
     >`
-      SELECT id, "isArchived", "termExams"
+      SELECT id, "isArchived", "termExams", "meetUrl", "isClassLive"
       FROM "CourseHub"
       WHERE id = ${hubId}
       FOR UPDATE
@@ -632,11 +579,30 @@ export const updateHubAtomic = (
       throw new AppError(archivedMessage, 400);
     }
 
-    const { weeklyClassSchedule, termExams, ...rest } = data;
+    const effectiveMeetUrl =
+      data.meetUrl !== undefined ? data.meetUrl : lockedHub.meetUrl;
+    if (data.isClassLive === true && !effectiveMeetUrl) {
+      throw new AppError(
+        "Please configure an online class link before going live.",
+        400,
+      );
+    }
+
+    const resolvedIsClassLive =
+      data.meetUrl === null
+        ? false
+        : data.isClassLive !== undefined
+          ? data.isClassLive
+          : undefined;
+
+    const { weeklyClassSchedule, termExams, isClassLive: _ignoredLive, ...rest } = data;
     const updated = await tx.courseHub.update({
       where: { id: hubId },
       data: {
         ...rest,
+        ...(resolvedIsClassLive !== undefined && {
+          isClassLive: resolvedIsClassLive,
+        }),
         ...(weeklyClassSchedule !== undefined && {
           weeklyClassSchedule: toPrismaJson(weeklyClassSchedule),
         }),

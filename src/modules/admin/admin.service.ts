@@ -257,6 +257,45 @@ export const buildAdminCourseHubsWhere = (
   return andConditions.length > 0 ? { AND: andConditions } : {};
 };
 
+const getAdminCourseHubsMeta = () =>
+  appCache.getOrSet(
+    "admin:course-hubs:meta",
+    async () => {
+      const [statusGroups, departmentsList] = await Promise.all([
+        prisma.courseHub.groupBy({
+          by: ["isArchived"],
+          _count: { _all: true },
+        }),
+        prisma.courseHub.findMany({
+          select: { department: true },
+          distinct: ["department"],
+          orderBy: { department: "asc" },
+        }),
+      ]);
+
+      let totalActive = 0;
+      let totalArchived = 0;
+      for (const group of statusGroups) {
+        if (group.isArchived) {
+          totalArchived += group._count._all;
+        } else {
+          totalActive += group._count._all;
+        }
+      }
+
+      const availableDepartments = departmentsList
+        .map((d) => d.department)
+        .filter((d): d is string => Boolean(d && d.trim()));
+
+      return {
+        totalActive,
+        totalArchived,
+        availableDepartments,
+      };
+    },
+    60,
+  );
+
 export const getAdminCourseHubsService = async (
   query: AdminCourseHubsQuery,
 ) => {
@@ -268,65 +307,55 @@ export const getAdminCourseHubsService = async (
 
   const fetchAdminCourseHubs = async () => {
     const now = new Date();
-    const [total, hubs, totalActive, totalArchived, departmentsList] =
-      await Promise.all([
-        prisma.courseHub.count({ where }),
-        prisma.courseHub.findMany({
-          where,
-          skip,
-          take: limit,
-          orderBy: [{ isArchived: "asc" }, { createdAt: "desc" }],
-          select: {
-            id: true,
-            courseCode: true,
-            courseName: true,
-            semesterNumber: true,
-            section: true,
-            department: true,
-            batch: true,
-            termOffer: true,
-            isArchived: true,
-            isClassLive: true,
-            createdAt: true,
-            _count: {
-              select: {
-                members: { where: { isActive: true } },
-                assessments: true,
-                resources: true,
-              },
-            },
-            members: {
-              where: { role: "TEACHER", isActive: true },
-              select: {
-                id: true,
-                role: true,
-                user: {
-                  select: { id: true, name: true, image: true },
-                },
-              },
-              take: 1,
-            },
-            assessments: {
-              where: { deadline: { gt: now } },
-              orderBy: { deadline: "asc" },
-              take: 1,
-              select: { id: true, title: true, type: true, deadline: true },
+    const [total, hubs, meta] = await Promise.all([
+      prisma.courseHub.count({ where }),
+      prisma.courseHub.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: [{ isArchived: "asc" }, { createdAt: "desc" }],
+        select: {
+          id: true,
+          courseCode: true,
+          courseName: true,
+          semesterNumber: true,
+          section: true,
+          department: true,
+          batch: true,
+          termOffer: true,
+          isArchived: true,
+          isClassLive: true,
+          createdAt: true,
+          _count: {
+            select: {
+              members: { where: { isActive: true } },
+              assessments: true,
+              resources: true,
             },
           },
-        }),
-        prisma.courseHub.count({ where: { isArchived: false } }),
-        prisma.courseHub.count({ where: { isArchived: true } }),
-        prisma.courseHub.findMany({
-          select: { department: true },
-          distinct: ["department"],
-          orderBy: { department: "asc" },
-        }),
-      ]);
+          members: {
+            where: { role: "TEACHER", isActive: true },
+            select: {
+              id: true,
+              role: true,
+              user: {
+                select: { id: true, name: true, image: true },
+              },
+            },
+            take: 1,
+          },
+          assessments: {
+            where: { deadline: { gt: now } },
+            orderBy: { deadline: "asc" },
+            take: 1,
+            select: { id: true, title: true, type: true, deadline: true },
+          },
+        },
+      }),
+      getAdminCourseHubsMeta(),
+    ]);
 
     const totalPages = Math.ceil(total / limit) || 1;
-    const availableDepartments = departmentsList
-      .map((d) => d.department)
-      .filter((d): d is string => Boolean(d && d.trim()));
 
     return {
       hubs: hubs.map((hub) => ({
@@ -341,11 +370,7 @@ export const getAdminCourseHubsService = async (
         totalPages,
         hasMore: page < totalPages,
       },
-      meta: {
-        totalActive,
-        totalArchived,
-        availableDepartments,
-      },
+      meta,
     };
   };
 

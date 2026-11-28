@@ -2,7 +2,6 @@ import { AppError } from "../../utils/AppError";
 import {
   uploadBufferToCloudinary,
   uploadBase64ToCloudinary,
-  deleteFileFromCloudinary,
   UploadResult,
   PROJECT_ROOT_FOLDER,
 } from "../../lib/cloudinary";
@@ -223,23 +222,6 @@ export async function uploadMultipleImagesService(
   return succeeded;
 }
 
-const ALLOWED_FILE_MIME_TYPES = new Set([
-  ...ALLOWED_MIME_TYPES,
-  "application/pdf",
-  "application/msword",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "application/vnd.ms-powerpoint",
-  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  "application/vnd.ms-excel",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  "text/plain",
-  "application/zip",
-  "application/x-zip-compressed",
-  "application/octet-stream",
-]);
-
-const MAX_DOCUMENT_FILE_SIZE = 25 * 1024 * 1024; // 25MB
-
 const USER_ALLOWED_UPLOAD_FOLDERS = new Set([
   "lost-found",
   "campus-hub/lost-found",
@@ -283,138 +265,4 @@ function assertUploadFolderIsEnabled(
       );
     }
   }
-}
-
-export function validateGenericFile(file: MulterFile): void {
-  const mime = file.mimetype.toLowerCase();
-  const ext = file.originalname.split(".").pop()?.toLowerCase();
-  const allowedExtensions = new Set([
-    "pdf",
-    "doc",
-    "docx",
-    "ppt",
-    "pptx",
-    "xls",
-    "xlsx",
-    "txt",
-    "zip",
-    "rar",
-    "jpg",
-    "jpeg",
-    "png",
-    "webp",
-    "gif",
-    "heic",
-  ]);
-
-  if (
-    !ALLOWED_FILE_MIME_TYPES.has(mime) &&
-    (!ext || !allowedExtensions.has(ext))
-  ) {
-    throw new AppError(
-      `Unsupported file type: ${file.mimetype}. Allowed types include PDF, Word, PowerPoint, Excel, text, zip, and images.`,
-      400,
-    );
-  }
-
-  if (file.size > MAX_DOCUMENT_FILE_SIZE) {
-    throw new AppError(
-      `File size exceeds limit (${(file.size / (1024 * 1024)).toFixed(1)}MB). Max allowed is 25MB.`,
-      400,
-    );
-  }
-}
-
-export type UploadedGenericFileResult = UploadResult & {
-  originalName: string;
-  size: number;
-  mimeType: string;
-  format?: string;
-};
-
-export async function uploadSingleFileService(
-  file?: MulterFile,
-  folder: string = PROJECT_ROOT_FOLDER,
-  isAdmin: boolean = false,
-): Promise<UploadedGenericFileResult> {
-  assertUploadFolderIsEnabled(folder, isAdmin);
-  if (!file) {
-    throw new AppError("No file provided", 400);
-  }
-
-  validateGenericFile(file);
-  const isImage = ALLOWED_MIME_TYPES.has(file.mimetype.toLowerCase());
-  const res = await uploadBufferToCloudinary(
-    file.buffer,
-    folder,
-    file.originalname,
-    isImage ? "image" : "auto",
-  );
-
-  return {
-    ...res,
-    originalName: file.originalname,
-    size: file.size,
-    mimeType: file.mimetype,
-    format: res.format || file.originalname.split(".").pop()?.toLowerCase(),
-  };
-}
-
-export async function uploadMultipleFilesService(
-  files: MulterFile[] = [],
-  folder: string = PROJECT_ROOT_FOLDER,
-  isAdmin: boolean = false,
-): Promise<UploadedGenericFileResult[]> {
-  assertUploadFolderIsEnabled(folder, isAdmin);
-  if (!files || files.length === 0) {
-    throw new AppError("No files provided for upload", 400);
-  }
-
-  const uploadPromises: Promise<UploadedGenericFileResult>[] = files.map(
-    async (file): Promise<UploadedGenericFileResult> => {
-      validateGenericFile(file);
-      const isImage = ALLOWED_MIME_TYPES.has(file.mimetype.toLowerCase());
-      const res = await uploadBufferToCloudinary(
-        file.buffer,
-        folder,
-        file.originalname,
-        isImage ? "image" : "auto",
-      );
-      return {
-        ...res,
-        originalName: file.originalname,
-        size: file.size,
-        mimeType: file.mimetype,
-        format: res.format || file.originalname.split(".").pop()?.toLowerCase(),
-      };
-    },
-  );
-
-  const settled = await Promise.allSettled(uploadPromises);
-  const succeeded: UploadedGenericFileResult[] = [];
-  let firstRejected: unknown = null;
-
-  for (const result of settled) {
-    if (result.status === "fulfilled") {
-      succeeded.push(result.value);
-    } else if (firstRejected === null) {
-      firstRejected = result.reason;
-    }
-  }
-
-  if (firstRejected !== null) {
-    if (succeeded.length > 0) {
-      await Promise.allSettled(
-        succeeded.map((item) =>
-          deleteFileFromCloudinary(
-            item.publicId || item.secureUrl,
-            item.resourceType === "raw" ? "raw" : "image",
-          ),
-        ),
-      );
-    }
-    throw firstRejected;
-  }
-
-  return succeeded;
 }

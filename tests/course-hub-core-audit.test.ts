@@ -26,7 +26,11 @@ import {
   generateJoinCode,
   JOIN_CODE_ALPHABET,
 } from "../src/modules/hub/hub.service";
-import { hubJoinLimiter, hubWriteLimiter } from "../src/modules/hub/hub.routes";
+import {
+  hubJoinLimiter,
+  hubTeachersReadLimiter,
+  hubWriteLimiter,
+} from "../src/modules/hub/hub.routes";
 import { adminCourseHubsQuerySchema } from "../src/modules/admin/admin.schema";
 import { buildAdminCourseHubsWhere } from "../src/modules/admin/admin.service";
 
@@ -303,4 +307,94 @@ test("API-7 & Sub-cycle 1 source guards hold across routes, service, repository,
   );
   assert.equal(adminServiceSrc.includes("classNotices:"), false);
   assert.equal(/\bas any\b/.test(adminServiceSrc), false);
+});
+
+test("Batch 2 hardening: teachers search rate-limit/no-phone-lookup, live-class invariant, TA cleanup, admin meta cache", () => {
+  // hubTeachersReadLimiter enforces per-user limit (60 req / 5 min)
+  for (let i = 0; i < 60; i += 1) {
+    let nextCalled = false;
+    hubTeachersReadLimiter(
+      { ip: "203.0.113.5", user: { id: "teacher-search-user-a" }, headers: {} } as any,
+      createMockRes(),
+      () => {
+        nextCalled = true;
+      },
+    );
+    assert.equal(nextCalled, true);
+  }
+  const blockedRes = createMockRes();
+  let blockedNext = false;
+  hubTeachersReadLimiter(
+    { ip: "203.0.113.5", user: { id: "teacher-search-user-a" }, headers: {} } as any,
+    blockedRes,
+    () => {
+      blockedNext = true;
+    },
+  );
+  assert.equal(blockedNext, false);
+  assert.equal(blockedRes.statusCode, 429);
+
+  let otherUserAllowed = false;
+  hubTeachersReadLimiter(
+    { ip: "203.0.113.5", user: { id: "teacher-search-user-b" }, headers: {} } as any,
+    createMockRes(),
+    () => {
+      otherUserAllowed = true;
+    },
+  );
+  assert.equal(otherUserAllowed, true);
+
+  const routesSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/hub/hub.routes.ts"),
+    "utf8",
+  );
+  assert.match(
+    routesSrc,
+    /router\.get\(\s*"\/teachers",\s*requireAuth,\s*hubTeachersReadLimiter,\s*validateRequest\(getAvailableTeachersQuerySchema\)/s,
+  );
+
+  const repoSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/hub/hub.repository.ts"),
+    "utf8",
+  );
+  // B2-1: updateHubAtomic enforces meetUrl + isClassLive invariant under FOR UPDATE
+  assert.match(
+    repoSrc,
+    /updateHubAtomic[\s\S]*SELECT id, "isArchived", "termExams", "meetUrl", "isClassLive"/,
+  );
+  assert.match(
+    repoSrc,
+    /updateHubAtomic[\s\S]*data\.isClassLive === true && !effectiveMeetUrl/,
+  );
+  assert.match(repoSrc, /updateHubAtomic[\s\S]*data\.meetUrl === null[\s\S]*false/);
+
+  // B2-2: dead pre-migration TA fallbacks removed
+  assert.equal(repoSrc.includes("normalizeHubRole"), false);
+  assert.equal(repoSrc.includes("legacyMembers"), false);
+  assert.equal(repoSrc.includes(`"role"::text = 'TA'`), false);
+  assert.match(repoSrc, /findHubMember[\s\S]*prisma\.hubMember\.findUnique/);
+
+  // B2-3: phoneNumber removed from reverse search OR filter while kept in select
+  assert.equal(repoSrc.includes("{ phoneNumber: { contains:"), false);
+  assert.match(repoSrc, /phoneNumber:\s*true/);
+
+  const serviceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/hub/hub.service.ts"),
+    "utf8",
+  );
+  // B2-4 & B2-14: getUserHubRole removed and toggleLiveClassService avoids redundant assertActiveHub
+  assert.equal(serviceSrc.includes("getUserHubRole"), false);
+  const toggleSection = serviceSrc.slice(
+    serviceSrc.indexOf("export const toggleLiveClassService"),
+    serviceSrc.indexOf("export const deleteHubService"),
+  );
+  assert.equal(toggleSection.includes("assertActiveHub"), false);
+
+  const adminServiceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/admin/admin.service.ts"),
+    "utf8",
+  );
+  // B2-6: admin course hubs meta cached separately via groupBy
+  assert.match(adminServiceSrc, /"admin:course-hubs:meta"/);
+  assert.match(adminServiceSrc, /prisma\.courseHub\.groupBy/);
 });

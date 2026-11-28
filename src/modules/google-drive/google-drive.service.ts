@@ -4,6 +4,7 @@ import { appCache } from "../../lib/cache";
 import { AppError } from "../../utils/AppError";
 import {
   appendHashParams,
+  createPkcePair,
   decryptDriveToken,
   encryptDriveToken,
   isAllowedDriveReturnUrl,
@@ -93,12 +94,17 @@ export async function createDriveAuthUrlService(
     throw new AppError("Invalid Google Drive return URL.", 400);
   }
 
+  const { codeVerifier, codeChallenge } = createPkcePair();
   const state = signDriveOAuthState(
     {
       userId,
       returnUrl: returnUrl.trim(),
       nonce: crypto.randomBytes(16).toString("hex"),
       exp: Date.now() + OAUTH_STATE_TTL_MS,
+      codeVerifierEnc: encryptDriveToken(
+        codeVerifier,
+        envConfig.BETTER_AUTH_SECRET,
+      ),
     },
     envConfig.BETTER_AUTH_SECRET,
   );
@@ -110,6 +116,8 @@ export async function createDriveAuthUrlService(
     access_type: "offline",
     prompt: "consent",
     include_granted_scopes: "true",
+    code_challenge: codeChallenge,
+    code_challenge_method: "S256",
     scope: GOOGLE_OAUTH_SCOPE,
     state,
   });
@@ -168,6 +176,20 @@ export async function handleDriveOAuthCallbackService(params: {
     };
   }
 
+  const nonceKey = `gdrive:oauth:nonce:${statePayload.nonce}`;
+  if (appCache.get<boolean>(nonceKey)) {
+    return {
+      redirectUrl: null,
+      errorMessage:
+        "This Google Drive authorization link has already been used. Please return to the app and try again.",
+    };
+  }
+  const ttlSeconds = Math.max(
+    60,
+    Math.ceil((statePayload.exp - Date.now()) / 1000),
+  );
+  appCache.set(nonceKey, true, ttlSeconds);
+
   if (params.error || !params.code) {
     return {
       redirectUrl: appendHashParams(statePayload.returnUrl, {
@@ -177,6 +199,32 @@ export async function handleDriveOAuthCallbackService(params: {
           "Authorization was cancelled.",
       }),
     };
+  }
+
+  const existing = await driveRepo.getUserDriveCredentials(statePayload.userId);
+  if (!existing || existing.isRestricted) {
+    return {
+      redirectUrl: appendHashParams(statePayload.returnUrl, {
+        drive_error:
+          "Your UniCompanion account is not eligible to connect Google Drive.",
+      }),
+    };
+  }
+
+  let codeVerifier: string | undefined;
+  if (statePayload.codeVerifierEnc) {
+    try {
+      codeVerifier = decryptDriveToken(
+        statePayload.codeVerifierEnc,
+        envConfig.BETTER_AUTH_SECRET,
+      );
+    } catch {
+      return {
+        redirectUrl: null,
+        errorMessage:
+          "Google Drive authorization state is invalid. Please try connecting again.",
+      };
+    }
   }
 
   let config: ReturnType<typeof requireGoogleOAuthConfig>;
@@ -204,6 +252,7 @@ export async function handleDriveOAuthCallbackService(params: {
         client_secret: config.clientSecret,
         redirect_uri: config.redirectUri,
         grant_type: "authorization_code",
+        ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
       }).toString(),
     });
     tokenData = (await tokenRes.json()) as GoogleTokenResponse;
@@ -226,7 +275,6 @@ export async function handleDriveOAuthCallbackService(params: {
   }
 
   const userInfo = await fetchGoogleUserInfoBestEffort(tokenData.access_token);
-  const existing = await driveRepo.getUserDriveCredentials(statePayload.userId);
 
   let encryptedRefreshToken: string | null = null;
   if (tokenData.refresh_token) {
@@ -361,27 +409,32 @@ export async function mintFreshDriveAccessTokenService(userId: string) {
   };
 }
 
+export async function revokeEncryptedDriveTokenBestEffort(
+  encryptedRefreshToken?: string | null,
+): Promise<void> {
+  if (!encryptedRefreshToken) return;
+  try {
+    const refreshToken = decryptDriveToken(
+      encryptedRefreshToken,
+      envConfig.BETTER_AUTH_SECRET,
+    );
+    await fetchWithTimeout(
+      GOOGLE_REVOKE_ENDPOINT,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token: refreshToken }).toString(),
+      },
+      5_000,
+    );
+  } catch {
+    // Best-effort revocation; local connection or account cleanup must still succeed.
+  }
+}
+
 export async function disconnectDriveService(userId: string) {
   const row = await driveRepo.getUserDriveCredentials(userId);
-  if (row?.googleDriveRefreshTokenEnc) {
-    try {
-      const refreshToken = decryptDriveToken(
-        row.googleDriveRefreshTokenEnc,
-        envConfig.BETTER_AUTH_SECRET,
-      );
-      await fetchWithTimeout(
-        GOOGLE_REVOKE_ENDPOINT,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({ token: refreshToken }).toString(),
-        },
-        5_000,
-      );
-    } catch {
-      // Best-effort revocation; local connection cleanup must still succeed.
-    }
-  }
+  await revokeEncryptedDriveTokenBestEffort(row?.googleDriveRefreshTokenEnc);
 
   await driveRepo.clearUserDriveConnection(userId);
   appCache.delPattern(/^hub:/);

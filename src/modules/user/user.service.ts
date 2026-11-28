@@ -23,6 +23,7 @@ import { isSafePublicHttpsUrl } from "../../utils/url-validators";
 import * as teacherService from "../teacher/teacher.service";
 import * as studentService from "../student/student.service";
 import { UpdateTeacherPayload } from "../teacher/teacher.schema";
+import { revokeEncryptedDriveTokenBestEffort } from "../google-drive/google-drive.service";
 
 const DEPARTMENT_ALIASES: Record<string, string[]> = {
   CSE: ["computer science and engineering", "cse", "computer science"],
@@ -186,15 +187,15 @@ export const updateGoogleDriveConnectionStatusService = async (
   isConnected: boolean,
   email?: string | null,
 ) => {
-  const changed = await userRepository.updateGoogleDriveConnectionStatus(
+  const result = await userRepository.updateGoogleDriveConnectionStatus(
     userId,
     isConnected,
     email,
   );
-  if (changed) {
+  if (result.changed) {
     appCache.delPattern(/^hub:/);
   }
-  return { isConnected, email: isConnected ? email : null, changed };
+  return result;
 };
 
 export const restrictUserService = async (
@@ -321,6 +322,12 @@ export const deleteMyAccountService = async (userId: string) => {
   if (result.previousImage) {
     deleteImageFromCloudinary(result.previousImage).catch((err) =>
       console.warn("[Cloudinary] Failed to clean up deleted account avatar:", err),
+    );
+  }
+
+  if (result.previousDriveRefreshTokenEnc) {
+    void revokeEncryptedDriveTokenBestEffort(
+      result.previousDriveRefreshTokenEnc,
     );
   }
 

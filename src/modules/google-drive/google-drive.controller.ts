@@ -1,15 +1,7 @@
 import { Request, Response } from "express";
 import { catchAsync } from "../../utils/catchAsync";
+import { applyHtmlSecurityHeaders, escapeHtml } from "../../utils/html";
 import * as driveService from "./google-drive.service";
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
 
 function renderCallbackErrorPage(message: string): string {
   return `<!doctype html>
@@ -76,11 +68,13 @@ export const handleDriveCallback = catchAsync(
     });
 
     res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
     if (result.redirectUrl) {
       res.redirect(302, result.redirectUrl);
       return;
     }
 
+    applyHtmlSecurityHeaders(res);
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res
       .status(400)

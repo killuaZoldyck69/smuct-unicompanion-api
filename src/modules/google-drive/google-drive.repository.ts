@@ -5,6 +5,7 @@ export const getUserDriveCredentials = async (userId: string) => {
     where: { id: userId },
     select: {
       id: true,
+      isRestricted: true,
       googleDriveConnected: true,
       googleDriveEmail: true,
       googleDriveName: true,

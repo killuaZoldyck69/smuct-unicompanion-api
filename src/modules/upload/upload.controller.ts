@@ -11,8 +11,6 @@ import {
 import {
   uploadSingleImageService,
   uploadMultipleImagesService,
-  uploadSingleFileService,
-  uploadMultipleFilesService,
   MulterFile,
 } from "./upload.service";
 
@@ -65,45 +63,6 @@ export const uploadMultipleImages = catchAsync(
     res.status(200).json({
       success: true,
       message: "Images uploaded successfully",
-      data: results,
-    });
-  },
-);
-
-export const uploadSingleFile = catchAsync(
-  async (req: Request, res: Response) => {
-    const file = req.file as unknown as MulterFile | undefined;
-    const folder = (req.body?.folder as string) || PROJECT_ROOT_FOLDER;
-    const isAdmin = req.user?.role === "ADMIN";
-
-    const result = await uploadSingleFileService(file, folder, isAdmin);
-
-    res.status(200).json({
-      success: true,
-      message: "File uploaded successfully",
-      data: result,
-    });
-  },
-);
-
-export const uploadMultipleFiles = catchAsync(
-  async (req: Request, res: Response) => {
-    let files: MulterFile[] = [];
-
-    if (Array.isArray(req.files)) {
-      files = req.files as unknown as MulterFile[];
-    } else if (req.files && typeof req.files === "object") {
-      files = Object.values(req.files).flat() as unknown as MulterFile[];
-    }
-
-    const folder = (req.body?.folder as string) || PROJECT_ROOT_FOLDER;
-    const isAdmin = req.user?.role === "ADMIN";
-
-    const results = await uploadMultipleFilesService(files, folder, isAdmin);
-
-    res.status(200).json({
-      success: true,
-      message: "Files uploaded successfully",
       data: results,
     });
   },

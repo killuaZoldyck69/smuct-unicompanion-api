@@ -76,17 +76,6 @@ export const verifyHubRole = async (
   return { userId, hubId, role: effectiveRole };
 };
 
-export const getUserHubRole = async (
-  userId: string,
-  hubId: string,
-): Promise<AllowedHubRole | null> => {
-  const user = await hubRepository.findUserWithStudentProfile(userId);
-  if (user?.role === "ADMIN") return "ADMIN";
-  const member = await hubRepository.findHubMember(userId, hubId);
-  if (!member || !member.isActive) return null;
-  return resolveEffectiveHubRole(member.role, user) as HubRole;
-};
-
 export const getAvailableTeachersService = (
   query?: hubRepository.FindAvailableTeachersQuery,
 ) => hubRepository.findAvailableTeachers(query);
@@ -372,10 +361,6 @@ export const toggleLiveClassService = async (
   meetUrl?: string | null,
 ) => {
   await verifyHubRole(userId, hubId, ["TEACHER", "CR"]);
-  await assertActiveHub(
-    hubId,
-    "Cannot modify live status for an archived course hub.",
-  );
   const updated = await hubRepository.updateHubLiveClassAtomic(
     hubId,
     isClassLive,

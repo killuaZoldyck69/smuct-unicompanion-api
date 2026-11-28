@@ -5,6 +5,19 @@ export interface DriveOAuthStatePayload {
   returnUrl: string;
   nonce: string;
   exp: number;
+  codeVerifierEnc?: string;
+}
+
+export function createPkcePair(): {
+  codeVerifier: string;
+  codeChallenge: string;
+} {
+  const codeVerifier = crypto.randomBytes(32).toString("base64url");
+  const codeChallenge = crypto
+    .createHash("sha256")
+    .update(codeVerifier)
+    .digest("base64url");
+  return { codeVerifier, codeChallenge };
 }
 
 const TOKEN_FORMAT_VERSION = "v1";
@@ -169,16 +182,32 @@ export function isAllowedDriveReturnUrl(
     return false;
   }
 
+  if (parsed.username || parsed.password) {
+    return false;
+  }
+
+  const normalizedPath = parsed.pathname.replace(/\/+$/, "") || "/";
   const protocol = parsed.protocol.toLowerCase();
   if (protocol === "smuct-unicompanion:") {
-    return true;
+    return (
+      (parsed.hostname.toLowerCase() === "oauth" &&
+        normalizedPath === "/google-drive") ||
+      (parsed.hostname === "" && normalizedPath === "/oauth/google-drive")
+    );
   }
 
   if (protocol === "exp:" || protocol === "exps:") {
-    return isPrivateLanHost(parsed.hostname);
+    return (
+      isPrivateLanHost(parsed.hostname) &&
+      (normalizedPath === "/--/oauth/google-drive" ||
+        normalizedPath === "/oauth/google-drive")
+    );
   }
 
   if (protocol === "http:" || protocol === "https:") {
+    if (normalizedPath !== "/oauth/google-drive") {
+      return false;
+    }
     const host = parsed.hostname.toLowerCase();
     if (
       protocol === "http:" &&

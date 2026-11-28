@@ -1,14 +1,8 @@
 import { Router, Request, Response } from "express";
 import { envConfig } from "../../config/env";
+import { applyHtmlSecurityHeaders, escapeHtml } from "../../utils/html";
 
-export function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
+export { escapeHtml };
 
 function renderDocumentShell(options: {
   title: string;
@@ -355,6 +349,7 @@ export function renderTermsOfServiceHtml(supportEmail: string): string {
 }
 
 function sendHtmlPage(res: Response, html: string): void {
+  applyHtmlSecurityHeaders(res);
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=300");
   res.status(200).send(html);
