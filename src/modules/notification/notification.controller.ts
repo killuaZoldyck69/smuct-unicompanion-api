@@ -4,16 +4,18 @@ import * as notificationService from "./notification.service";
 
 export const getNotifications = catchAsync(
   async (req: Request, res: Response) => {
-    const page = Math.max(1, parseInt(String(req.query.page), 10) || 1);
-    const limit = Math.min(
-      100,
-      Math.max(1, parseInt(String(req.query.limit), 10) || 30),
-    );
+    const rawPage = Number(req.query.page);
+    const rawLimit = Number(req.query.limit);
+    const page = Number.isFinite(rawPage) ? Math.max(1, Math.trunc(rawPage)) : 1;
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(100, Math.max(1, Math.trunc(rawLimit)))
+      : 30;
     const result = await notificationService.getNotifications(
       req.user.id,
       page,
       limit,
     );
+    res.setHeader("Cache-Control", "private, no-cache");
     res.status(200).json({ success: true, data: result.items, ...result });
   },
 );
@@ -23,6 +25,7 @@ export const getUnreadCount = catchAsync(
     const unreadCount = await notificationService.getUnreadNotificationCount(
       req.user.id,
     );
+    res.setHeader("Cache-Control", "private, no-cache");
     res.status(200).json({ success: true, data: { unreadCount } });
   },
 );
@@ -52,7 +55,10 @@ export const markAllNotificationsRead = catchAsync(
 
 export const registerPushToken = catchAsync(
   async (req: Request, res: Response) => {
-    const { token, platform = "android" } = req.body;
+    const { token, platform = "android" } = (req.body ?? {}) as {
+      token?: string;
+      platform?: string;
+    };
     if (!token || typeof token !== "string" || !token.trim()) {
       res.status(400).json({
         success: false,
@@ -77,10 +83,12 @@ export const registerPushToken = catchAsync(
 
 export const unregisterPushToken = catchAsync(
   async (req: Request, res: Response) => {
-    const { token } = req.body;
+    const body = (req.body ?? {}) as { token?: unknown };
     await notificationService.unregisterPushToken(
       req.user.id,
-      typeof token === "string" ? token.trim() : undefined,
+      typeof body.token === "string" && body.token.trim()
+        ? body.token.trim()
+        : undefined,
     );
     res.status(200).json({
       success: true,

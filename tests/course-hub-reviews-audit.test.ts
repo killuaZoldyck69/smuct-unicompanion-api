@@ -194,3 +194,42 @@ test("review routes, controller, service, and repository uphold IDOR, PII, rate-
   // Schema removes z.any()
   assert.equal(schemaSrc.includes("z.any()"), false);
 });
+
+test("Batch 6 reviews hardening: transactional locks, empty-PATCH rejection, UTC day timestamps, cache, and headers", () => {
+  // Public anonymous review createdAt is coarsened to UTC start-of-day
+  const anon = toAnonymousReviewPublicItem({
+    id: "rev-utc",
+    rating: 4,
+    comment: "Solid course",
+    answers: null,
+    createdAt: new Date("2026-11-29T18:45:32.123Z"),
+  });
+  assert.equal(anon.createdAt.toISOString(), "2026-11-29T00:00:00.000Z");
+
+  // Empty PATCH {} is rejected
+  assert.equal(
+    editReviewSchema.safeParse({
+      params: { id: HUB_ID },
+      body: {},
+    }).success,
+    false,
+  );
+
+  const baseDir = path.resolve(import.meta.dirname, "../src/modules/hub/reviews");
+  const controllerSrc = fs.readFileSync(path.join(baseDir, "reviews.controller.ts"), "utf8");
+  const serviceSrc = fs.readFileSync(path.join(baseDir, "reviews.service.ts"), "utf8");
+  const repoSrc = fs.readFileSync(path.join(baseDir, "reviews.repository.ts"), "utf8");
+  const schemaSrc = fs.readFileSync(path.join(baseDir, "reviews.schema.ts"), "utf8");
+
+  assert.ok(controllerSrc.includes('res.setHeader("Cache-Control", "private, no-cache")'));
+  assert.ok(serviceSrc.includes("appCache.getOrSet("));
+  assert.ok(serviceSrc.includes("updateHubReviewSettingsAtomic("));
+  assert.ok(serviceSrc.includes("createCourseReviewAtomic("));
+  assert.ok(serviceSrc.includes("updateCourseReviewAtomic("));
+  assert.ok(serviceSrc.includes("deleteCourseReviewAtomic("));
+  assert.ok(repoSrc.includes("lockActiveHubForReview("));
+  assert.ok(repoSrc.includes("FOR UPDATE"));
+  assert.ok(repoSrc.includes("tx.courseReview.deleteMany("));
+  assert.equal(schemaSrc.includes("FORBIDDEN_KEYS"), false);
+  assert.ok(schemaSrc.includes("FORBIDDEN_RECORD_KEYS"));
+});

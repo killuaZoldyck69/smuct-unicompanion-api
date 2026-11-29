@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  FORBIDDEN_RECORD_KEYS,
   MAX_REVIEW_ANSWER_ENTRIES,
   MAX_REVIEW_ANSWER_KEY_LENGTH,
   MAX_REVIEW_ANSWER_LENGTH,
@@ -11,8 +12,6 @@ import {
 } from "./reviews.domain";
 
 const uuidSchema = z.string().uuid("Invalid identifier format");
-
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const reviewAnswersSchema = z
   .record(
@@ -34,7 +33,7 @@ const reviewAnswersSchema = z
     `Cannot submit more than ${MAX_REVIEW_ANSWER_ENTRIES} custom answers`,
   )
   .refine(
-    (obj) => Object.keys(obj).every((k) => !FORBIDDEN_KEYS.has(k)),
+    (obj) => Object.keys(obj).every((k) => !FORBIDDEN_RECORD_KEYS.has(k)),
     "Invalid answer key",
   );
 
@@ -97,24 +96,34 @@ export const editReviewSchema = z.object({
   params: z.object({
     id: uuidSchema,
   }),
-  body: z.object({
-    rating: z
-      .number()
-      .int("Rating must be a whole number")
-      .min(MIN_REVIEW_RATING, `Rating must be at least ${MIN_REVIEW_RATING}`)
-      .max(MAX_REVIEW_RATING, `Rating cannot exceed ${MAX_REVIEW_RATING}`)
-      .optional(),
-    comment: z
-      .string()
-      .trim()
-      .max(
-        MAX_REVIEW_COMMENT_LENGTH,
-        `Comment must be ${MAX_REVIEW_COMMENT_LENGTH} characters or less`,
-      )
-      .optional()
-      .nullable(),
-    answers: reviewAnswersSchema.optional().nullable(),
-  }),
+  body: z
+    .object({
+      rating: z
+        .number()
+        .int("Rating must be a whole number")
+        .min(MIN_REVIEW_RATING, `Rating must be at least ${MIN_REVIEW_RATING}`)
+        .max(MAX_REVIEW_RATING, `Rating cannot exceed ${MAX_REVIEW_RATING}`)
+        .optional(),
+      comment: z
+        .string()
+        .trim()
+        .max(
+          MAX_REVIEW_COMMENT_LENGTH,
+          `Comment must be ${MAX_REVIEW_COMMENT_LENGTH} characters or less`,
+        )
+        .optional()
+        .nullable(),
+      answers: reviewAnswersSchema.optional().nullable(),
+    })
+    .refine(
+      (body) =>
+        body.rating !== undefined ||
+        body.comment !== undefined ||
+        body.answers !== undefined,
+      {
+        message: "At least one review field must be provided to update.",
+      },
+    ),
 });
 
 export type UpdateReviewSettingsPayload = z.infer<

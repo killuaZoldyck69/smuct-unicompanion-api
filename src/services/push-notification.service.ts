@@ -1,7 +1,14 @@
 import { Expo, ExpoPushMessage, ExpoPushTicket } from "expo-server-sdk";
 import { prisma } from "../lib/prisma";
 
-const expo = new Expo();
+const expo = new Expo(
+  process.env.EXPO_ACCESS_TOKEN
+    ? { accessToken: process.env.EXPO_ACCESS_TOKEN }
+    : undefined,
+);
+
+const MAX_PUSH_TITLE_LENGTH = 120;
+const MAX_PUSH_BODY_LENGTH = 240;
 
 export interface SendPushOptions {
   userIds: string[];
@@ -14,6 +21,12 @@ export interface SendPushOptions {
 type PushTokenWhere = NonNullable<
   Parameters<typeof prisma.pushToken.deleteMany>[0]
 >["where"];
+
+export const truncatePushText = (text: string, maxLength: number): string => {
+  const normalized = text.trim();
+  if (normalized.length <= maxLength) return normalized;
+  return `${normalized.slice(0, Math.max(0, maxLength - 3)).trimEnd()}...`;
+};
 
 export const extractDeadTokensForChunk = (
   chunk: readonly ExpoPushMessage[],
@@ -32,6 +45,19 @@ export const extractDeadTokensForChunk = (
     }
   });
   return dead;
+};
+
+export const summarizePushTicketErrors = (
+  ticketChunk: readonly ExpoPushTicket[],
+): Record<string, number> => {
+  const counts: Record<string, number> = {};
+  for (const ticket of ticketChunk) {
+    if (ticket.status !== "error") continue;
+    const code = ticket.details?.error ?? "UnknownTicketError";
+    if (code === "DeviceNotRegistered") continue;
+    counts[code] = (counts[code] ?? 0) + 1;
+  }
+  return counts;
 };
 
 async function prunePushTokens(
@@ -56,6 +82,9 @@ export const sendPushNotifications = (options: SendPushOptions): void => {
   const { userIds, title, body, route, data = {} } = options;
   if (!userIds || !userIds.length) return;
 
+  const safeTitle = truncatePushText(title, MAX_PUSH_TITLE_LENGTH);
+  const safeBody = truncatePushText(body, MAX_PUSH_BODY_LENGTH);
+
   // Detached dispatch keeps request latency isolated from Expo push network round-trips.
   setImmediate(async () => {
     try {
@@ -78,8 +107,8 @@ export const sendPushNotifications = (options: SendPushOptions): void => {
         messages.push({
           to: record.token,
           sound: "default",
-          title,
-          body,
+          title: safeTitle,
+          body: safeBody,
           data: { ...data, route },
           channelId: "default",
           priority: "high",
@@ -102,6 +131,17 @@ export const sendPushNotifications = (options: SendPushOptions): void => {
         try {
           const ticketChunk = await expo.sendPushNotificationsAsync(chunk);
           deadTokens.push(...extractDeadTokensForChunk(chunk, ticketChunk));
+          const otherErrors = summarizePushTicketErrors(ticketChunk);
+          if (Object.keys(otherErrors).length > 0) {
+            console.warn(
+              JSON.stringify({
+                level: "warn",
+                event: "push.ticket_errors",
+                chunkSize: chunk.length,
+                errorCounts: otherErrors,
+              }),
+            );
+          }
         } catch (error) {
           console.error(
             JSON.stringify({

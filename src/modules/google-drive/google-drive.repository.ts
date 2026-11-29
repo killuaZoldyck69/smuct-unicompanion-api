@@ -1,7 +1,7 @@
 import { prisma } from "../../lib/prisma";
 
-export const getUserDriveCredentials = async (userId: string) => {
-  return await prisma.user.findUnique({
+export const getUserDriveCredentials = (userId: string) => {
+  return prisma.user.findUnique({
     where: { id: userId },
     select: {
       id: true,
@@ -15,7 +15,7 @@ export const getUserDriveCredentials = async (userId: string) => {
   });
 };
 
-export const saveUserDriveConnection = async (
+export const saveUserDriveConnection = (
   userId: string,
   data: {
     email: string | null;
@@ -24,7 +24,7 @@ export const saveUserDriveConnection = async (
     encryptedRefreshToken: string;
   },
 ) => {
-  return await prisma.user.update({
+  return prisma.user.update({
     where: { id: userId },
     data: {
       googleDriveConnected: true,

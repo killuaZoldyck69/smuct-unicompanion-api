@@ -62,7 +62,7 @@ export const createAnnouncement = async (
       type: "HUB_ANNOUNCEMENT",
       title: "New course hub announcement",
       body: sanitized.plainText.slice(0, 180),
-      route: `/hub/${hubId}`,
+      route: `/hub/${hubId}?tab=stream&fromNotification=true`,
       dedupeKey: `hub-announcement:${announcement.id}`,
     }),
     "hub.announcement_notification_failed",

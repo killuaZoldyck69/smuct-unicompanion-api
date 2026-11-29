@@ -1,4 +1,5 @@
 import { Prisma } from "../../../../generated/prisma/client";
+import { appCache } from "../../../lib/cache";
 import { AppError } from "../../../utils/AppError";
 import { createHubNotifications } from "../../notification/notification.service";
 import {
@@ -21,28 +22,31 @@ import {
   UpdateReviewSettingsPayload,
 } from "./reviews.schema";
 
+const REVIEWS_CACHE_TTL_SECONDS = 45;
+
 export const updateReviewSettings = async (
   userId: string,
   hubId: string,
   data: UpdateReviewSettingsPayload,
 ) => {
   await verifyHubRole(userId, hubId, ["TEACHER"]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and review settings cannot be changed.",
-  );
-
-  const existingHub = await reviewsRepository.findHubById(hubId);
-  if (!existingHub) throw new AppError("Course hub not found", 404);
+  const archivedMessage =
+    "Archived Course Hubs are read-only and review settings cannot be changed.";
+  await assertActiveHub(hubId, archivedMessage);
 
   const cleanQuestions = sanitizeReviewQuestions(data.reviewQuestions);
-  const updatedHub = await reviewsRepository.updateHubReviewSettings(hubId, {
-    isReviewOpen: data.isReviewOpen,
-    reviewQuestions: cleanQuestions,
-  });
+  const { wasReviewOpen, updatedHub } =
+    await reviewsRepository.updateHubReviewSettingsAtomic(
+      hubId,
+      {
+        isReviewOpen: data.isReviewOpen,
+        reviewQuestions: cleanQuestions,
+      },
+      archivedMessage,
+    );
   invalidateHubCaches(hubId);
 
-  if (!existingHub.isReviewOpen && updatedHub.isReviewOpen) {
+  if (!wasReviewOpen && updatedHub.isReviewOpen) {
     const hourBucket = Math.floor(Date.now() / (60 * 60 * 1000));
     dispatchHubNotification(
       createHubNotifications(
@@ -52,7 +56,7 @@ export const updateReviewSettings = async (
           type: "REVIEW_OPEN",
           title: "Course review is open",
           body: "The review period is open. Share your feedback for this course.",
-          route: `/hub/${hubId}?tab=review`,
+          route: `/hub/${hubId}?tab=review&fromNotification=true`,
           dedupeKey: `review-open:${hubId}:${hourBucket}`,
         },
         ["STUDENT", "CR"],
@@ -70,10 +74,9 @@ export const submitReview = async (
   data: SubmitReviewPayload,
 ) => {
   await verifyHubRole(userId, hubId, ["STUDENT", "CR"]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and cannot accept reviews.",
-  );
+  const archivedMessage =
+    "Archived Course Hubs are read-only and cannot accept reviews.";
+  await assertActiveHub(hubId, archivedMessage);
 
   const hub = await reviewsRepository.findHubById(hubId);
   if (!hub) throw new AppError("Course hub not found", 404);
@@ -99,11 +102,16 @@ export const submitReview = async (
   const answers = sanitizeReviewAnswers(data.answers);
 
   try {
-    const created = await reviewsRepository.createCourseReview(hubId, userId, {
-      rating: data.rating,
-      comment,
-      answers,
-    });
+    const created = await reviewsRepository.createCourseReviewAtomic(
+      hubId,
+      userId,
+      {
+        rating: data.rating,
+        comment,
+        answers,
+      },
+      archivedMessage,
+    );
     invalidateHubCaches(hubId);
     return created;
   } catch (error: unknown) {
@@ -126,10 +134,9 @@ export const editReview = async (
   data: EditReviewPayload,
 ) => {
   await verifyHubRole(userId, hubId, ["STUDENT", "CR"]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and reviews cannot be edited.",
-  );
+  const archivedMessage =
+    "Archived Course Hubs are read-only and reviews cannot be edited.";
+  await assertActiveHub(hubId, archivedMessage);
 
   const hub = await reviewsRepository.findHubById(hubId);
   if (!hub) throw new AppError("Course hub not found", 404);
@@ -151,35 +158,35 @@ export const editReview = async (
     );
   }
 
-  const updated = await reviewsRepository.updateCourseReview(hubId, userId, {
-    ...(data.rating !== undefined ? { rating: data.rating } : {}),
-    ...(data.comment !== undefined
-      ? { comment: data.comment?.trim() || null }
-      : {}),
-    ...(data.answers !== undefined
-      ? { answers: sanitizeReviewAnswers(data.answers) }
-      : {}),
-  });
+  const updated = await reviewsRepository.updateCourseReviewAtomic(
+    hubId,
+    userId,
+    {
+      ...(data.rating !== undefined ? { rating: data.rating } : {}),
+      ...(data.comment !== undefined
+        ? { comment: data.comment?.trim() || null }
+        : {}),
+      ...(data.answers !== undefined
+        ? { answers: sanitizeReviewAnswers(data.answers) }
+        : {}),
+    },
+    archivedMessage,
+  );
   invalidateHubCaches(hubId);
   return updated;
 };
 
 export const deleteReview = async (userId: string, hubId: string) => {
   await verifyHubRole(userId, hubId, ["STUDENT", "CR"]);
-  await assertActiveHub(
-    hubId,
-    "Archived Course Hubs are read-only and reviews cannot be deleted.",
-  );
+  const archivedMessage =
+    "Archived Course Hubs are read-only and reviews cannot be deleted.";
+  await assertActiveHub(hubId, archivedMessage);
 
-  const existingReview = await reviewsRepository.findExistingReview(
+  await reviewsRepository.deleteCourseReviewAtomic(
     hubId,
     userId,
+    archivedMessage,
   );
-  if (!existingReview) {
-    throw new AppError("Review not found.", 404);
-  }
-
-  await reviewsRepository.deleteCourseReview(hubId, userId);
   invalidateHubCaches(hubId);
   return { success: true, message: "Review deleted successfully." };
 };
@@ -192,12 +199,26 @@ export const getReviews = async (userId: string, hubId: string) => {
     "ADMIN",
   ]);
 
-  const hub = await reviewsRepository.findHubById(hubId);
-  if (!hub) throw new AppError("Course hub not found", 404);
+  const snapshot = await appCache.getOrSet(
+    `hub:${hubId}:reviews:public`,
+    async () => {
+      const hub = await reviewsRepository.findHubById(hubId);
+      if (!hub) throw new AppError("Course hub not found", 404);
 
-  const reviews = await reviewsRepository.findReviewsByHubId(hubId);
-  const { totalReviews, averageRating, ratingDistribution } = computeReviewStats(
-    reviews.map((r) => r.rating),
+      const reviews = await reviewsRepository.findReviewsByHubId(hubId);
+      const stats = computeReviewStats(reviews.map((r) => r.rating));
+      const sanitizedReviews = reviews.map(toAnonymousReviewPublicItem);
+
+      return {
+        isReviewOpen: Boolean(hub.isReviewOpen),
+        reviewQuestions: Array.isArray(hub.reviewQuestions)
+          ? (hub.reviewQuestions as string[])
+          : [],
+        sanitizedReviews,
+        stats,
+      };
+    },
+    REVIEWS_CACHE_TTL_SECONDS,
   );
 
   const isStudentMember = member.role === "STUDENT" || member.role === "CR";
@@ -206,18 +227,15 @@ export const getReviews = async (userId: string, hubId: string) => {
     : null;
   const hasSubmitted = Boolean(myReview);
 
-  const sanitizedReviews = reviews.map(toAnonymousReviewPublicItem);
-  const shuffledReviews = shuffleArray(sanitizedReviews);
+  const shuffledReviews = shuffleArray(snapshot.sanitizedReviews);
 
   return {
     reviews: shuffledReviews,
-    totalReviews,
-    averageRating,
-    ratingDistribution,
-    isReviewOpen: Boolean(hub.isReviewOpen),
-    reviewQuestions: Array.isArray(hub.reviewQuestions)
-      ? (hub.reviewQuestions as string[])
-      : [],
+    totalReviews: snapshot.stats.totalReviews,
+    averageRating: snapshot.stats.averageRating,
+    ratingDistribution: snapshot.stats.ratingDistribution,
+    isReviewOpen: snapshot.isReviewOpen,
+    reviewQuestions: snapshot.reviewQuestions,
     hasSubmitted,
     myReview: myReview
       ? {

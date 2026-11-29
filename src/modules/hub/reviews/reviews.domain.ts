@@ -15,7 +15,11 @@ export const MAX_REVIEW_ANSWER_KEY_LENGTH = 200;
 export const MAX_REVIEW_ANSWER_LENGTH = 1000;
 export const MAX_HUB_REVIEWS_LIST = 500;
 
-const FORBIDDEN_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+export const FORBIDDEN_RECORD_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
 
 /**
  * Normalizes, deduplicates (case-insensitive), and caps custom evaluation questions.
@@ -102,8 +106,15 @@ export function computeReviewStats(ratings: number[]): {
   return { totalReviews, averageRating, ratingDistribution };
 }
 
+export function toUtcDayStart(date: Date): Date {
+  return new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
+  );
+}
+
 /**
- * Projects a review into the strictly anonymous public representation (zero student PII).
+ * Projects a review into the strictly anonymous public representation (zero student PII
+ * and UTC day-start timestamp granularity to prevent same-day timing correlation).
  */
 export function toAnonymousReviewPublicItem(review: {
   id: string;
@@ -118,7 +129,7 @@ export function toAnonymousReviewPublicItem(review: {
     comment: review.comment,
     isAnonymous: true,
     answers: review.answers,
-    createdAt: review.createdAt,
+    createdAt: toUtcDayStart(review.createdAt),
     student: {
       name: "Anonymous Student",
       image: null,

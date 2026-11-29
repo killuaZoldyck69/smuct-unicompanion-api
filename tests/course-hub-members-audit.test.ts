@@ -17,6 +17,7 @@ import {
   memberRouteParamsSchema,
   updateMemberRoleSchema,
 } from "../src/modules/hub/members/members.schema";
+import { redactMemberPhoneNumbersForViewer } from "../src/modules/hub/members/members.domain";
 import { MAX_HUB_MEMBERS_LIST } from "../src/modules/hub/members/members.repository";
 import { memberWriteLimiter } from "../src/modules/hub/members/members.routes";
 
@@ -152,4 +153,49 @@ test("Sub-cycle 2 backend source & authorization guards hold across routes, serv
   assert.match(repoSrc, /FOR UPDATE/);
   assert.equal(/\bfindMemberById\b/.test(repoSrc), false);
   assert.equal(/\breturn await\b/.test(repoSrc), false);
+});
+
+test("Batch 6 members hardening: student phone redaction, shared lock, inside-tx role checks, and scoped leave", () => {
+  const sampleMembers = [
+    {
+      userId: "t1",
+      role: "TEACHER",
+      user: { id: "t1", role: "TEACHER", phoneNumber: "01711111111" },
+    },
+    {
+      userId: "s1",
+      role: "STUDENT",
+      user: { id: "s1", role: "STUDENT", phoneNumber: "01822222222" },
+    },
+    {
+      userId: "s2",
+      role: "CR",
+      user: { id: "s2", role: "STUDENT", phoneNumber: "01933333333" },
+    },
+  ];
+
+  // Student sees teacher and self phone, classmate phone is redacted without mutating cache
+  const studentView = redactMemberPhoneNumbersForViewer(sampleMembers, "STUDENT", "s1");
+  assert.equal(studentView[0].user?.phoneNumber, "01711111111");
+  assert.equal(studentView[1].user?.phoneNumber, "01822222222");
+  assert.equal(studentView[2].user?.phoneNumber, null);
+  assert.equal(sampleMembers[2].user?.phoneNumber, "01933333333");
+
+  // Teacher, CR, and Admin retain full contact list
+  for (const privilegedRole of ["TEACHER", "CR", "ADMIN"] as const) {
+    const view = redactMemberPhoneNumbersForViewer(sampleMembers, privilegedRole, "viewer-1");
+    assert.equal(view[1].user?.phoneNumber, "01822222222");
+    assert.equal(view[2].user?.phoneNumber, "01933333333");
+  }
+
+  const repoSrc = readApiFile("src/modules/hub/members/members.repository.ts");
+  assert.match(repoSrc, /assertActiveHubLocked\(\s*tx,\s*hubId/);
+  assert.ok(repoSrc.includes("tx.hubMember.deleteMany({"));
+  assert.ok(repoSrc.includes("where: { id: memberId, hubId, isActive: true }"));
+
+  const membersServiceSrc = readApiFile("src/modules/hub/members/members.service.ts");
+  assert.ok(membersServiceSrc.includes("redactMemberPhoneNumbersForViewer("));
+
+  const hubServiceSrc = readApiFile("src/modules/hub/hub.service.ts");
+  assert.ok(hubServiceSrc.includes("redactMemberPhoneNumbersForViewer("));
 });

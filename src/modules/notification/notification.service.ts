@@ -1,4 +1,5 @@
 import { prisma } from "../../lib/prisma";
+import { appCache } from "../../lib/cache";
 import { sendPushNotifications } from "../../services/push-notification.service";
 
 export type NotificationPayload = {
@@ -11,6 +12,15 @@ export type NotificationPayload = {
 
 export type RecipientNotification = NotificationPayload & { userId: string };
 type CourseHubContext = { courseCode: string; courseName: string };
+
+export const MAX_HUB_NOTIFICATION_RECIPIENTS = 500;
+export const MAX_PUSH_TOKENS_PER_USER = 10;
+export const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const ALL_USERS_BATCH_SIZE = 500;
+const COURSE_CONTEXT_CACHE_TTL_SECONDS = 300;
+const courseContextCacheKey = (hubId: string) => `hub:${hubId}:notif-ctx`;
 
 const withCourseHubContext = <T extends { title: string; body: string }>(
   notification: T,
@@ -35,11 +45,22 @@ const withCourseHubContext = <T extends { title: string; body: string }>(
   } as T;
 };
 
-const findCourseHubContext = (hubId: string) =>
-  prisma.courseHub.findUnique({
+const findCourseHubContext = async (
+  hubId: string,
+): Promise<CourseHubContext | null> => {
+  if (!UUID_PATTERN.test(hubId)) return null;
+  const cached = appCache.get<CourseHubContext>(courseContextCacheKey(hubId));
+  if (cached) return cached;
+
+  const hub = await prisma.courseHub.findUnique({
     where: { id: hubId },
     select: { courseCode: true, courseName: true },
   });
+  if (hub) {
+    appCache.set(courseContextCacheKey(hubId), hub, COURSE_CONTEXT_CACHE_TTL_SECONDS);
+  }
+  return hub;
+};
 
 export const createNotificationsForRecipients = async (
   notifications: RecipientNotification[],
@@ -143,17 +164,35 @@ export const createNotificationsForAllUsers = async (
   excludedUserIds: string[] = [],
 ) => {
   try {
-    const recipients = await prisma.user.findMany({
-      where: excludedUserIds.length ? { id: { notIn: excludedUserIds } } : undefined,
-      select: { id: true },
-    });
-    await createNotifications(recipients.map(({ id }) => id), payload);
+    let cursorId: string | undefined;
+
+    while (true) {
+      const recipients = await prisma.user.findMany({
+        where: excludedUserIds.length ? { id: { notIn: excludedUserIds } } : undefined,
+        select: { id: true },
+        orderBy: { id: "asc" },
+        take: ALL_USERS_BATCH_SIZE,
+        ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+      });
+
+      if (!recipients.length) break;
+
+      await createNotifications(
+        recipients.map(({ id }) => id),
+        payload,
+      );
+
+      if (recipients.length < ALL_USERS_BATCH_SIZE) break;
+      cursorId = recipients[recipients.length - 1]?.id;
+    }
   } catch (error) {
-    console.error(JSON.stringify({
-      level: "error",
-      event: "notifications.all_recipients_failed",
-      errorType: error instanceof Error ? error.name : "UnknownError",
-    }));
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "notifications.all_recipients_failed",
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      }),
+    );
   }
 };
 
@@ -180,8 +219,6 @@ export const createCourseNotificationsForRecipients = async (
   }
 };
 
-const MAX_HUB_NOTIFICATION_RECIPIENTS = 500;
-
 export const createHubNotifications = async (
   hubId: string,
   actorId: string,
@@ -198,6 +235,7 @@ export const createHubNotifications = async (
           ...(recipientRoles?.length ? { role: { in: recipientRoles } } : {}),
         },
         select: { userId: true },
+        orderBy: { id: "asc" },
         take: MAX_HUB_NOTIFICATION_RECIPIENTS,
       }),
       findCourseHubContext(hubId).catch((error: unknown) => {
@@ -211,6 +249,18 @@ export const createHubNotifications = async (
         return null;
       }),
     ]);
+
+    if (members.length === MAX_HUB_NOTIFICATION_RECIPIENTS) {
+      console.warn(
+        JSON.stringify({
+          level: "warn",
+          event: "notifications.hub_recipients_capped",
+          hubId,
+          cap: MAX_HUB_NOTIFICATION_RECIPIENTS,
+        }),
+      );
+    }
+
     await createNotificationsForRecipients(
       members.map((member) =>
         withCourseHubContext({ ...payload, userId: member.userId }, course),
@@ -242,24 +292,46 @@ const attachCourseHubContext = async <
       notifications
         .filter((notification) => hubNotificationTypes.has(notification.type))
         .map((notification) => notification.route.match(/^\/hub\/([^/?#]+)/)?.[1])
-        .filter((hubId): hubId is string => Boolean(hubId)),
+        .filter((hubId): hubId is string => Boolean(hubId && UUID_PATTERN.test(hubId))),
     ),
   ];
   if (!hubIds.length) return notifications;
 
   try {
-    const hubs = await prisma.courseHub.findMany({
-      where: { id: { in: hubIds } },
-      select: { id: true, courseCode: true, courseName: true },
-    });
     const hubsById = new Map<string, CourseHubContext>();
-    for (const hub of hubs) {
-      hubsById.set(hub.id, hub);
+    const missingHubIds: string[] = [];
+
+    for (const hubId of hubIds) {
+      const cached = appCache.get<CourseHubContext>(courseContextCacheKey(hubId));
+      if (cached) {
+        hubsById.set(hubId, cached);
+      } else {
+        missingHubIds.push(hubId);
+      }
+    }
+
+    if (missingHubIds.length > 0) {
+      const hubs = await prisma.courseHub.findMany({
+        where: { id: { in: missingHubIds } },
+        select: { id: true, courseCode: true, courseName: true },
+      });
+      for (const hub of hubs) {
+        const ctx: CourseHubContext = {
+          courseCode: hub.courseCode,
+          courseName: hub.courseName,
+        };
+        hubsById.set(hub.id, ctx);
+        appCache.set(
+          courseContextCacheKey(hub.id),
+          ctx,
+          COURSE_CONTEXT_CACHE_TTL_SECONDS,
+        );
+      }
     }
 
     return notifications.map((notification) => {
       const hubId = notification.route.match(/^\/hub\/([^/?#]+)/)?.[1];
-      return hubId
+      return hubId && UUID_PATTERN.test(hubId)
         ? withCourseHubContext(notification, hubsById.get(hubId) ?? null)
         : notification;
     });
@@ -310,17 +382,10 @@ export const getUnreadNotificationCount = (userId: string) =>
   prisma.notification.count({ where: { userId, readAt: null } });
 
 export const markNotificationRead = async (userId: string, id: string) => {
-  const result = await prisma.notification.updateMany({
+  await prisma.notification.updateMany({
     where: { id, userId, readAt: null },
     data: { readAt: new Date() },
   });
-  if (!result.count) {
-    const notification = await prisma.notification.findFirst({
-      where: { id, userId },
-      select: { id: true },
-    });
-    if (!notification) return null;
-  }
   return prisma.notification.findFirst({ where: { id, userId } });
 };
 
@@ -337,10 +402,27 @@ export const registerPushToken = async (
   token: string,
   platform = "android",
 ) => {
-  return prisma.pushToken.upsert({
-    where: { token },
-    update: { userId, platform, updatedAt: new Date() },
-    create: { userId, token, platform },
+  return prisma.$transaction(async (tx) => {
+    const upserted = await tx.pushToken.upsert({
+      where: { token },
+      update: { userId, platform, updatedAt: new Date() },
+      create: { userId, token, platform },
+    });
+
+    const overflow = await tx.pushToken.findMany({
+      where: { userId },
+      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      skip: MAX_PUSH_TOKENS_PER_USER,
+      select: { id: true },
+    });
+
+    if (overflow.length > 0) {
+      await tx.pushToken.deleteMany({
+        where: { id: { in: overflow.map((row) => row.id) } },
+      });
+    }
+
+    return upserted;
   });
 };
 

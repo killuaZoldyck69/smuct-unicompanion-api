@@ -7,6 +7,7 @@ import {
   verifyHubRole,
 } from "../hub.service";
 import * as hubRepo from "../hub.repository";
+import { redactMemberPhoneNumbersForViewer } from "./members.domain";
 import * as membersRepo from "./members.repository";
 
 export const getHubMembersService = async (userId: string, hubId: string) => {
@@ -24,11 +25,12 @@ export const getHubMembersService = async (userId: string, hubId: string) => {
   }
 
   const cacheKey = `hub:${hubId}:members`;
-  return appCache.getOrSet(
+  const members = await appCache.getOrSet(
     cacheKey,
     () => membersRepo.findMembersByHubId(hubId),
     60,
   );
+  return redactMemberPhoneNumbersForViewer(members, access.role, userId);
 };
 
 export const updateMemberRoleService = async (
@@ -72,25 +74,19 @@ export const updateMemberRoleService = async (
     );
   }
 
-  if (requester.role === "CR") {
-    if (targetMember.role === "CR") {
-      throw new AppError(
-        "Class Representatives cannot modify another Class Representative.",
-        403,
-      );
-    }
-    if (newRole === "TEACHER") {
-      throw new AppError(
-        "Class Representatives cannot assign Teacher roles.",
-        403,
-      );
-    }
+  if (requester.role === "CR" && targetMember.role === "CR") {
+    throw new AppError(
+      "Class Representatives cannot modify another Class Representative.",
+      403,
+    );
   }
 
   const updated = await membersRepo.updateMemberRoleAtomic(
     hubId,
     memberId,
     newRole,
+    requester.role,
+    requesterUserId,
   );
   invalidateHubCaches(hubId);
   return updated;
@@ -150,6 +146,11 @@ export const removeMemberService = async (
     );
   }
 
-  await membersRepo.deactivateMemberAtomic(hubId, memberId);
+  await membersRepo.deactivateMemberAtomic(
+    hubId,
+    memberId,
+    requester.role,
+    requesterUserId,
+  );
   invalidateHubCaches(hubId);
 };

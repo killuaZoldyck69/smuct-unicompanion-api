@@ -107,3 +107,16 @@ test("Hub services share dispatchHubNotification and touched files avoid unsafe 
     );
   }
 });
+
+test("Batch 8 cross-cutting sweep: Google Drive repo avoids return await and SHARED_CONTRACT.md is synced through §24", () => {
+  const driveRepoSrc = readApiFile("src/modules/google-drive/google-drive.repository.ts");
+  assert.equal(/\breturn await\b/.test(driveRepoSrc), false);
+
+  const contractSrc = readApiFile(".agent/SHARED_CONTRACT.md");
+  assert.match(contractSrc, /## §24\. Notifications, Push Tokens & Course Hub Deep-Linking Contract/);
+  assert.match(contractSrc, /redactMemberPhoneNumbersForViewer/);
+  assert.match(contractSrc, /YYYY-MM-DDT00:00:00\.000Z/);
+  assert.match(contractSrc, /Authorization Code \+ PKCE/);
+  assert.equal(contractSrc.includes("GET /:id/discussions"), false);
+  assert.equal(contractSrc.includes("Logged Future Enhancement"), false);
+});

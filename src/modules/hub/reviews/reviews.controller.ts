@@ -50,5 +50,6 @@ export const getReviews = catchAsync(async (req: Request, res: Response) => {
     req.user.id,
     req.params.id as string,
   );
+  res.setHeader("Cache-Control", "private, no-cache");
   res.status(200).json({ success: true, data });
 });

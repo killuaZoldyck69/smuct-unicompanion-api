@@ -57,7 +57,9 @@ export const createResourceService = async (
         ? "New student-shared material"
         : "New course material",
       body: resource.title,
-      route: `/hub/${hubId}?tab=materials`,
+      route: data.isStudentNote
+        ? `/hub/${hubId}?tab=materials&section=student&fromNotification=true`
+        : `/hub/${hubId}?tab=materials&fromNotification=true`,
       dedupeKey: `resource:${resource.id}`,
     }),
     "hub.resource_notification_failed",

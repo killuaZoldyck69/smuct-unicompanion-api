@@ -20,6 +20,7 @@ import {
 import { resolveTermExamUpdateSummary } from "./exam-schedule.domain";
 import { appCache } from "../../lib/cache";
 import { createHubNotifications } from "../notification/notification.service";
+import { redactMemberPhoneNumbersForViewer } from "./members/members.domain";
 
 export type AllowedHubRole = HubRole | "ADMIN";
 
@@ -285,16 +286,28 @@ export const getMyHubsService = async (
 };
 
 export const getHubDetailsService = async (userId: string, hubId: string) => {
-  await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT", "ADMIN"]);
-  return appCache.getOrSet(
+  const access = await verifyHubRole(userId, hubId, [
+    "TEACHER",
+    "CR",
+    "STUDENT",
+    "ADMIN",
+  ]);
+  const hub = await appCache.getOrSet(
     `hub:${hubId}:details`,
     async () => {
-      const hub = await hubRepository.findHubWithMembersAndDetails(hubId);
-      if (!hub) throw new AppError("Hub not found", 404);
-      return hub;
+      const record = await hubRepository.findHubWithMembersAndDetails(hubId);
+      if (!record) throw new AppError("Hub not found", 404);
+      return record;
     },
     60,
   );
+
+  return {
+    ...hub,
+    members: Array.isArray(hub.members)
+      ? redactMemberPhoneNumbersForViewer(hub.members, access.role, userId)
+      : hub.members,
+  };
 };
 
 export const updateHubService = async (
