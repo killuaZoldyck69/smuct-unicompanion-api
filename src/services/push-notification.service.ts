@@ -1,14 +1,17 @@
 import { Expo, ExpoPushMessage, ExpoPushTicket } from "expo-server-sdk";
+import { envConfig } from "../config/env";
 import { prisma } from "../lib/prisma";
 
+const expoAccessToken =
+  envConfig.EXPO_ACCESS_TOKEN || process.env.EXPO_ACCESS_TOKEN;
+
 const expo = new Expo(
-  process.env.EXPO_ACCESS_TOKEN
-    ? { accessToken: process.env.EXPO_ACCESS_TOKEN }
-    : undefined,
+  expoAccessToken ? { accessToken: expoAccessToken } : undefined,
 );
 
 const MAX_PUSH_TITLE_LENGTH = 120;
 const MAX_PUSH_BODY_LENGTH = 240;
+const EXPO_PUSH_TIMEOUT_MS = 20_000;
 
 export interface SendPushOptions {
   userIds: string[];
@@ -78,9 +81,30 @@ async function prunePushTokens(
   }
 }
 
+async function sendChunkWithTimeout(
+  chunk: ExpoPushMessage[],
+  timeoutMs: number = EXPO_PUSH_TIMEOUT_MS,
+): Promise<ExpoPushTicket[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      expo.sendPushNotificationsAsync(chunk),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Expo push chunk request timed out")),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export const sendPushNotifications = (options: SendPushOptions): void => {
   const { userIds, title, body, route, data = {} } = options;
-  if (!userIds || !userIds.length) return;
+  const uniqueUserIds = [...new Set((userIds ?? []).filter(Boolean))];
+  if (!uniqueUserIds.length) return;
 
   const safeTitle = truncatePushText(title, MAX_PUSH_TITLE_LENGTH);
   const safeBody = truncatePushText(body, MAX_PUSH_BODY_LENGTH);
@@ -89,7 +113,7 @@ export const sendPushNotifications = (options: SendPushOptions): void => {
   setImmediate(async () => {
     try {
       const tokenRecords = await prisma.pushToken.findMany({
-        where: { userId: { in: userIds } },
+        where: { userId: { in: uniqueUserIds } },
         select: { id: true, token: true },
       });
 
@@ -129,7 +153,7 @@ export const sendPushNotifications = (options: SendPushOptions): void => {
 
       for (const chunk of chunks) {
         try {
-          const ticketChunk = await expo.sendPushNotificationsAsync(chunk);
+          const ticketChunk = await sendChunkWithTimeout(chunk);
           deadTokens.push(...extractDeadTokensForChunk(chunk, ticketChunk));
           const otherErrors = summarizePushTicketErrors(ticketChunk);
           if (Object.keys(otherErrors).length > 0) {

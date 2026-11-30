@@ -227,7 +227,7 @@ export const pendingTeacherRegistrationEmails = new Set<string>();
  * while failed email deliveries never lock the user out from retrying.
  */
 const lastVerificationOtpDeliveredAt = new Map<string, number>();
-const MAX_TRACKED_OTP_EMAILS = 5_000;
+export const MAX_TRACKED_OTP_EMAILS = 5_000;
 export const UNVERIFIED_OTP_COOLDOWN_MS = 2 * 60 * 1000; // 2 minutes
 
 export function recordVerificationOtpDelivered(
@@ -235,6 +235,8 @@ export function recordVerificationOtpDelivered(
   nowMs: number = Date.now(),
 ): void {
   const key = email.toLowerCase().trim();
+  lastVerificationOtpDeliveredAt.delete(key);
+
   if (lastVerificationOtpDeliveredAt.size >= MAX_TRACKED_OTP_EMAILS) {
     const cutoff = nowMs - UNVERIFIED_OTP_COOLDOWN_MS;
     for (const [k, ts] of lastVerificationOtpDeliveredAt.entries()) {
@@ -242,7 +244,16 @@ export function recordVerificationOtpDelivered(
         lastVerificationOtpDeliveredAt.delete(k);
       }
     }
+
+    if (lastVerificationOtpDeliveredAt.size >= MAX_TRACKED_OTP_EMAILS) {
+      const targetSize = Math.floor(MAX_TRACKED_OTP_EMAILS * 0.9);
+      for (const k of lastVerificationOtpDeliveredAt.keys()) {
+        if (lastVerificationOtpDeliveredAt.size <= targetSize) break;
+        lastVerificationOtpDeliveredAt.delete(k);
+      }
+    }
   }
+
   lastVerificationOtpDeliveredAt.set(key, nowMs);
 }
 
@@ -468,7 +479,7 @@ export async function sendTeacherWelcomeEmail(
 ): Promise<boolean> {
   const normalizedEmail = data.email.toLowerCase().trim();
 
-  return await sendEmail({
+  return sendEmail({
     to: normalizedEmail,
     subject: "Welcome to SMUCT UniCompanion - Faculty Account Credentials 🎓",
     html: renderTeacherWelcomeEmail({

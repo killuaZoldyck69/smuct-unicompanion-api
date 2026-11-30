@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
-import express, { Application, Request, Response } from "express";
+import express, { Application, NextFunction, Request, Response } from "express";
 import cors from "cors";
+import helmet from "helmet";
 import { toNodeHandler } from "better-auth/node";
 import { auth } from "./lib/auth";
 import { studentRoutes } from "./modules/student/student.routes";
@@ -27,8 +28,13 @@ import { notificationRoutes } from "./modules/notification/notification.routes";
 import { googleDriveRoutes } from "./modules/google-drive/google-drive.routes";
 import { publicPagesRoutes } from "./modules/public-pages/public-pages.routes";
 
-import { envConfig } from "./config/env";
+import {
+  envConfig,
+  isOriginAllowed,
+  parseAllowedOrigins,
+} from "./config/env";
 import { prisma } from "./lib/prisma";
+import { AppError } from "./utils/AppError";
 import { runAcademicReminderPassLocked } from "./services/academic-reminder.service";
 import {
   globalLimiter,
@@ -102,6 +108,7 @@ export const createReadinessHandler = (
           );
         }),
       ]);
+      res.setHeader("Cache-Control", "no-store");
       res.status(200).json({
         status: "ok",
         db: "connected",
@@ -112,6 +119,7 @@ export const createReadinessHandler = (
         "[Health Readiness Error]:",
         error instanceof Error ? error.message : "Database readiness check failed",
       );
+      res.setHeader("Cache-Control", "no-store");
       res.status(503).json({
         status: "degraded",
         db: "unavailable",
@@ -125,33 +133,35 @@ export const createReadinessHandler = (
 
 const app: Application = express();
 
+app.disable("x-powered-by");
+
 // Trust single upstream reverse proxy (Render) so req.ip reflects real client IP without trusting raw headers
 app.set("trust proxy", 1);
 
-// Parse and construct the CORS allowed origins whitelist
-const parsedTrustedOrigins = envConfig.TRUSTED_ORIGINS
-  ? envConfig.TRUSTED_ORIGINS.split(",").map((url) => url.trim())
-  : [];
+// Apply baseline security headers globally while preserving route-specific HTML CSP on public/OAuth pages
+app.use(
+  helmet({
+    contentSecurityPolicy: false,
+    frameguard: { action: "deny" },
+    referrerPolicy: { policy: "no-referrer" },
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+  }),
+);
 
-const allowedOrigins = [
+// Parse and construct the CORS allowed origins whitelist
+const allowedOrigins = parseAllowedOrigins(
   envConfig.FRONTEND_URL,
-  "smuct-unicompanion://",
-  ...parsedTrustedOrigins,
-].filter(Boolean);
+  envConfig.TRUSTED_ORIGINS,
+);
 
 app.use(
   cors({
     origin: function (origin, callback) {
-      // Allow requests with no origin header (e.g. mobile apps, curl, server-to-server)
-      if (!origin) return callback(null, true);
-
-      if (allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
-
-      return callback(new Error("Not allowed by CORS"));
+      return callback(null, isOriginAllowed(origin, allowedOrigins));
     },
     credentials: true,
+    methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    exposedHeaders: ["set-auth-token"],
   }),
 );
 
@@ -189,7 +199,8 @@ app.all("/api/auth/{*any}", toNodeHandler(auth));
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
-app.get("/health", (req: Request, res: Response) => {
+app.get("/health", (_req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
   res.status(200).json({
     status: "ok",
     message: "SMUCT UniCompanion Engine is online",
@@ -239,6 +250,11 @@ app.use("/api/upload", uploadRoutes);
 app.use("/api/lost-found", lostFoundRoutes);
 app.use("/api/marketplace", marketplaceRoutes);
 app.use("/api/memes", memeRoutes);
+
+// Catch-all 404 handler so unmatched endpoints return consistent JSON
+app.use((_req: Request, _res: Response, next: NextFunction) => {
+  next(new AppError("Route not found.", 404));
+});
 
 // Global Error Handler
 app.use(globalErrorHandler);

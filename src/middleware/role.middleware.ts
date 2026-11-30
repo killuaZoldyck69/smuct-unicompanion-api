@@ -30,7 +30,7 @@ export const requireRole = (...allowedRoles: SystemRoleType[]) => {
     if (!allowedRoles.includes(userRole)) {
       return next(
         new AppError(
-          `Forbidden. Access restricted to [${allowedRoles.join(", ")}]. Current role is '${userRole}'.`,
+          "Forbidden. You do not have permission to access this resource.",
           403,
         ),
       );

@@ -7,6 +7,8 @@
  * - At least one number (0-9)
  * - At least one special character (!@#$%^&* etc.)
  */
+export const MAX_PASSWORD_LENGTH = 128;
+
 export interface PasswordValidationResult {
   isValid: boolean;
   error?: string;
@@ -24,6 +26,13 @@ export function validatePassword(password: string): PasswordValidationResult {
     return {
       isValid: false,
       error: "Password must be at least 8 characters long.",
+    };
+  }
+
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    return {
+      isValid: false,
+      error: `Password must not exceed ${MAX_PASSWORD_LENGTH} characters.`,
     };
   }
 

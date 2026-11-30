@@ -3,14 +3,22 @@ import { z } from "zod";
 const IPV4_LITERAL_REGEX = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
 function isPrivateOrLoopbackHost(hostname: string): boolean {
-  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const host = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
   if (!host) return true;
   if (
     host === "localhost" ||
+    host === "::" ||
     host === "::1" ||
     host === "0.0.0.0" ||
     host.endsWith(".local") ||
-    host.endsWith(".internal")
+    host.endsWith(".internal") ||
+    host.startsWith("::ffff:") ||
+    /^f[cd][0-9a-f]{2}:/.test(host) ||
+    /^fe[89ab][0-9a-f]:/.test(host)
   ) {
     return true;
   }
@@ -24,6 +32,7 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
       a === 10 ||
       a === 127 ||
       a === 0 ||
+      (a === 100 && b >= 64 && b <= 127) ||
       (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) ||
       (a === 192 && b === 168)
@@ -35,25 +44,41 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
   return false;
 }
 
-/**
- * Validates that a remote imageUrl is a public HTTPS URL (prevents SSRF / local scheme injection).
- */
-export function isSafePublicHttpsUrl(rawUrl: string): boolean {
+function isSafePublicUrl(
+  rawUrl: string,
+  allowedProtocols: readonly string[],
+): boolean {
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.length > 500) return false;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:") return false;
-    if (!parsed.hostname || !parsed.hostname.includes(".")) return false;
-    return !isPrivateOrLoopbackHost(parsed.hostname);
+    if (!allowedProtocols.includes(parsed.protocol)) return false;
+    if (parsed.username || parsed.password) return false;
+    const normalizedHost = parsed.hostname.replace(/\.+$/, "");
+    if (!normalizedHost || !normalizedHost.includes(".")) return false;
+    return !isPrivateOrLoopbackHost(normalizedHost);
   } catch {
     return false;
   }
 }
 
 /**
+ * Validates that a remote imageUrl is a public HTTPS URL (prevents SSRF / local scheme injection).
+ */
+export function isSafePublicHttpsUrl(rawUrl: string): boolean {
+  return isSafePublicUrl(rawUrl, ["https:"]);
+}
+
+/**
+ * Validates that a profile link is a public HTTP or HTTPS URL.
+ */
+export function isSafePublicHttpUrl(rawUrl: string): boolean {
+  return isSafePublicUrl(rawUrl, ["http:", "https:"]);
+}
+
+/**
  * Shared Zod URL sanitizer for profile social/portfolio links.
- * Prepends https:// when omitted and rejects non-HTTP(S) schemes.
+ * Prepends https:// when omitted and rejects non-HTTP(S) schemes, credentials, and private hosts.
  */
 export const urlSanitizer = z
   .string()
@@ -61,17 +86,17 @@ export const urlSanitizer = z
   .max(300, "URL must not exceed 300 characters")
   .transform((val) => {
     if (!val) return "";
-    return /^https?:\/\//i.test(val) ? val : `https://${val}`;
+    if (/^https?:\/\//i.test(val)) return val;
+    if (/^[a-zA-Z][a-zA-Z0-9+-]*:/i.test(val)) return val;
+    return `https://${val}`;
   })
   .pipe(
     z
       .string()
-      .url("Must be a valid URL")
       .refine(
-        (url) => !url || /^https?:\/\//i.test(url),
-        "URL must use http or https protocol",
-      )
-      .or(z.literal("")),
+        (url) => !url || isSafePublicHttpUrl(url),
+        "Must be a valid public http or https URL",
+      ),
   );
 
 /**

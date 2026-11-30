@@ -1,3 +1,4 @@
+import { envConfig } from "../config/env";
 import { prisma } from "../lib/prisma";
 import cloudinary, { extractPublicIdFromUrl } from "../lib/cloudinary";
 
@@ -24,6 +25,7 @@ interface CloudinaryResourcesPage {
 
 const CLOUDINARY_BATCH_SIZE = 100;
 const DB_BATCH_SIZE = 500;
+export const MAX_CLOUDINARY_PAGES = 50;
 
 function addReferencedUrl(identifiers: Set<string>, url: string | null): void {
   const trimmed = url?.trim();
@@ -36,12 +38,26 @@ function addReferencedUrl(identifiers: Set<string>, url: string | null): void {
   }
 }
 
-async function cleanupOrphanImages(params: {
+export function hasCloudinaryCredentials(
+  cfg: Pick<
+    typeof envConfig,
+    "CLOUDINARY_CLOUD_NAME" | "CLOUDINARY_API_KEY" | "CLOUDINARY_API_SECRET"
+  > = envConfig,
+): boolean {
+  return Boolean(
+    cfg.CLOUDINARY_CLOUD_NAME.trim() &&
+      cfg.CLOUDINARY_API_KEY.trim() &&
+      cfg.CLOUDINARY_API_SECRET.trim(),
+  );
+}
+
+export async function cleanupOrphanImages(params: {
   prefix: string;
   logTag: string;
   olderThanHours: number;
   dryRun: boolean;
   collectReferencedIdentifiers: () => Promise<Set<string>>;
+  hasCredentials?: () => boolean;
 }): Promise<OrphanCleanupReport> {
   const {
     prefix,
@@ -49,15 +65,30 @@ async function cleanupOrphanImages(params: {
     olderThanHours,
     dryRun,
     collectReferencedIdentifiers,
+    hasCredentials = () => hasCloudinaryCredentials(),
   } = params;
   // Cutoff protects in-flight client uploads that have not yet been persisted to PostgreSQL.
   const cutoffDate = new Date(Date.now() - olderThanHours * 60 * 60 * 1000);
+
+  if (!hasCredentials()) {
+    console.warn(`[${logTag}] Cloudinary credentials not configured. Skipping orphan cleanup.`);
+    return {
+      scannedCount: 0,
+      orphanCount: 0,
+      deletedCount: 0,
+      freedBytes: 0,
+      olderThanHours,
+      cutoffTime: cutoffDate.toISOString(),
+    };
+  }
+
   const referenced = await collectReferencedIdentifiers();
 
   let scannedCount = 0;
   let freedBytes = 0;
-  const orphanPublicIds: string[] = [];
+  const orphanCandidates: Array<{ publicId: string; bytes: number }> = [];
   let nextCursor: string | undefined;
+  let pagesScanned = 0;
 
   do {
     const response = (await cloudinary.api.resources({
@@ -69,6 +100,7 @@ async function cleanupOrphanImages(params: {
 
     const resources = response.resources ?? [];
     scannedCount += resources.length;
+    pagesScanned += 1;
 
     for (const resource of resources) {
       if (new Date(resource.created_at) >= cutoffDate) continue;
@@ -78,28 +110,42 @@ async function cleanupOrphanImages(params: {
       )
         continue;
 
-      orphanPublicIds.push(resource.public_id);
-      freedBytes += resource.bytes ?? 0;
+      orphanCandidates.push({
+        publicId: resource.public_id,
+        bytes: resource.bytes ?? 0,
+      });
     }
 
     nextCursor = response.next_cursor;
+    if (nextCursor && pagesScanned >= MAX_CLOUDINARY_PAGES) {
+      console.warn(
+        `[${logTag}] Reached MAX_CLOUDINARY_PAGES (${MAX_CLOUDINARY_PAGES}); remaining assets deferred to next cycle.`,
+      );
+      break;
+    }
   } while (nextCursor);
 
   let deletedCount = 0;
-  if (!dryRun) {
-    for (let i = 0; i < orphanPublicIds.length; i += CLOUDINARY_BATCH_SIZE) {
-      const batch = orphanPublicIds.slice(i, i + CLOUDINARY_BATCH_SIZE);
+  if (dryRun) {
+    for (const candidate of orphanCandidates) {
+      freedBytes += candidate.bytes;
+    }
+  } else {
+    for (let i = 0; i < orphanCandidates.length; i += CLOUDINARY_BATCH_SIZE) {
+      const batch = orphanCandidates.slice(i, i + CLOUDINARY_BATCH_SIZE);
+      const batchIds = batch.map((c) => c.publicId);
       try {
-        const res = (await cloudinary.api.delete_resources(batch)) as {
+        const res = (await cloudinary.api.delete_resources(batchIds)) as {
           deleted?: Record<string, string>;
         };
         const deleted = res.deleted ?? {};
-        for (const publicId of batch) {
+        for (const candidate of batch) {
           if (
-            deleted[publicId] === "deleted" ||
-            deleted[publicId] === "not_found"
+            deleted[candidate.publicId] === "deleted" ||
+            deleted[candidate.publicId] === "not_found"
           ) {
             deletedCount++;
+            freedBytes += candidate.bytes;
           }
         }
       } catch (err) {
@@ -113,7 +159,7 @@ async function cleanupOrphanImages(params: {
 
   return {
     scannedCount,
-    orphanCount: orphanPublicIds.length,
+    orphanCount: orphanCandidates.length,
     deletedCount,
     freedBytes,
     olderThanHours,

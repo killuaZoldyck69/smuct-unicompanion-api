@@ -243,6 +243,7 @@ const dispatchEventReminders = async (now: Date) => {
 
   const upcomingEvents = await prisma.campusEvent.findMany({
     where: { eventDate: { gte: eventReminderStart, lt: eventReminderEnd } },
+    take: 200,
     select: {
       id: true,
       title: true,
@@ -305,6 +306,7 @@ const dispatchHubReminders = async (now: Date) => {
   const dhakaToday = getDhakaDayBoundsUtc(now);
   const hubs = await prisma.courseHub.findMany({
     where: { isArchived: false },
+    take: 500,
     select: {
       id: true,
       courseCode: true,
@@ -350,6 +352,7 @@ const dispatchHubReminders = async (now: Date) => {
   const matchedHubIds = [...new Set(pendingReminders.map((r) => r.hubId))];
   const members = await prisma.hubMember.findMany({
     where: { hubId: { in: matchedHubIds }, isActive: true },
+    take: 5000,
     select: { hubId: true, userId: true, role: true },
   });
 
@@ -409,7 +412,7 @@ export const runAcademicReminderPassLocked = async (
   }
 };
 
-export const startAcademicReminderScheduler = () => {
+export const startAcademicReminderScheduler = (): (() => void) => {
   const run = async () => {
     try {
       await runAcademicReminderPassLocked();
@@ -426,4 +429,7 @@ export const startAcademicReminderScheduler = () => {
   void run();
   const timer = setInterval(() => void run(), MINUTE_MS);
   timer.unref();
+  return () => {
+    clearInterval(timer);
+  };
 };

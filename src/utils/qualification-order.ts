@@ -161,7 +161,7 @@ export function getQualificationRank(degreeTitle: string): number {
   return 9;
 }
 
-function extractYear(val: any): number {
+function extractYear(val: unknown): number {
   if (typeof val === "number" && val >= 1950 && val <= 2099) return val;
   if (typeof val === "string") {
     const match = val.match(/\b(19\d{2}|20\d{2})\b/);
@@ -176,7 +176,7 @@ function extractYear(val: any): number {
 export function sortQualifications<T>(
   items: T[],
   getDegree: (item: T) => string,
-  getYearOrDetails?: (item: T) => any
+  getYearOrDetails?: (item: T) => unknown
 ): T[] {
   if (!Array.isArray(items) || items.length <= 1) return items ? [...items] : [];
 

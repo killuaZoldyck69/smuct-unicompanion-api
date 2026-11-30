@@ -5,7 +5,7 @@ interface ValidationSchema {
 }
 
 export const validateRequest = (schema: ValidationSchema) => {
-  return async (req: Request, res: Response, next: NextFunction) => {
+  return async (req: Request, _res: Response, next: NextFunction) => {
     try {
       const parsed = (await schema.parseAsync({
         body: req.body,

@@ -2,23 +2,17 @@ import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { bearer, emailOTP } from "better-auth/plugins";
 import { prisma } from "./prisma";
-import { envConfig } from "../config/env";
+import { envConfig, parseAllowedOrigins } from "../config/env";
 import { authBeforeHook } from "./auth-hooks";
 import { sendAuthVerificationOTP } from "../services/auth-email.service";
-
-// Parse trusted origins safely from environment variables
-const parsedTrustedOrigins = envConfig.TRUSTED_ORIGINS
-  ? envConfig.TRUSTED_ORIGINS.split(",").map((url) => url.trim())
-  : [];
 
 export const auth = betterAuth({
   database: prismaAdapter(prisma, { provider: "postgresql" }),
 
-  trustedOrigins: [
-    "smuct-unicompanion://",
+  trustedOrigins: parseAllowedOrigins(
     envConfig.FRONTEND_URL,
-    ...parsedTrustedOrigins,
-  ].filter(Boolean),
+    envConfig.TRUSTED_ORIGINS,
+  ),
 
   user: {
     additionalFields: {

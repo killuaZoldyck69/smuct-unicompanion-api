@@ -8,8 +8,6 @@ process.env.BETTER_AUTH_SECRET ??= "test-secret-minimum-32-characters-long";
 process.env.BETTER_AUTH_URL ??= "http://localhost:5000";
 process.env.FRONTEND_URL ??= "http://localhost:8081";
 process.env.BREVO_API_KEY ??= "test-brevo-key";
-process.env.SMTP_USER ??= "test@example.com";
-process.env.SMTP_PASS ??= "test-smtp-password-16";
 process.env.EMAIL_FROM ??= "no-reply@example.com";
 process.env.NODE_ENV ??= "test";
 

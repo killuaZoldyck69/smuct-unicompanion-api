@@ -39,7 +39,7 @@
     "dotenv": "^17.4.2",
     "expo-server-sdk": "^8.0.0",
     "express": "^5.2.1",
-    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.3.0",
     "multer": "^2.3.0",
     "pg": "^8.21.0",
     "sanitize-html": "^2.18.2",

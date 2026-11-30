@@ -8,19 +8,6 @@ import {
 
 const storage = multer.memoryStorage();
 
-export const upload = multer({
-  storage,
-  limits: {
-    fileSize: 10 * 1024 * 1024, // 10MB
-    files: 6,
-  },
-});
-
-export const singleUpload = upload.fields([
-  { name: "image", maxCount: 1 },
-  { name: "file", maxCount: 1 },
-]);
-
 const profileMulter = multer({
   storage,
   limits: {

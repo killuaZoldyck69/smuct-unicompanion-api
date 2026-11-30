@@ -37,6 +37,17 @@ export const createUserKeyGenerator =
  * JSON body is parsed inside Better Auth rather than Express middleware).
  */
 const emailRateLimitStore = new Map<string, ClientRecord>();
+const emailSweepTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [entryKey, val] of emailRateLimitStore.entries()) {
+    if (now > val.resetTime) {
+      emailRateLimitStore.delete(entryKey);
+    }
+  }
+}, 15 * 60 * 1000);
+if (emailSweepTimer.unref) {
+  emailSweepTimer.unref();
+}
 
 export function consumeIdentifierRateLimit(
   identifier: string,
@@ -149,7 +160,10 @@ export const rateLimit = (options: RateLimitOptions) => {
     record.count++;
 
     if (record.count > options.limit) {
-      const retryAfterSeconds = Math.ceil((record.resetTime - now) / 1000);
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((record.resetTime - now) / 1000),
+      );
       res.setHeader("Retry-After", retryAfterSeconds);
       res.setHeader("X-RateLimit-Limit", options.limit);
       res.setHeader("X-RateLimit-Remaining", 0);
