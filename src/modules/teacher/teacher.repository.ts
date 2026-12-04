@@ -1,29 +1,7 @@
+import { Prisma } from "../../../generated/prisma/client";
 import { prisma } from "../../lib/prisma";
 
-export const findUserByEmail = async (email: string) => {
-  return await prisma.user.findFirst({
-    where: {
-      email: {
-        equals: email,
-        mode: "insensitive",
-      },
-    },
-  });
-};
-
-export const findTeacherProfileByTeacherId = async (teacherId: string) => {
-  return await prisma.teacherProfile.findUnique({
-    where: { teacherId },
-  });
-};
-
-export const deleteUserSessions = async (userId: string) => {
-  return await prisma.session.deleteMany({
-    where: { userId },
-  });
-};
-
-export const createTeacherProfileRecord = async (data: {
+export interface CreateTeacherProfileInput {
   userId: string;
   teacherId: string;
   designation: string;
@@ -32,55 +10,71 @@ export const createTeacherProfileRecord = async (data: {
   officeRoom?: string;
   advisoryBatch?: number | null;
   dayOff?: string | null;
-  consultationSlots?: any;
+  consultationSlots?: Prisma.NullableJsonNullValueInput | Prisma.InputJsonValue;
   expertiseFields?: string[];
-  academicQualifications?: any;
+  academicQualifications?: Prisma.NullableJsonNullValueInput | Prisma.InputJsonValue;
   linkedInUrl?: string | null;
   personalWebsiteUrl?: string | null;
-}) => {
-  return await prisma.teacherProfile.create({
-    data,
+}
+
+export const findUserByEmail = (email: string) => {
+  return prisma.user.findFirst({
+    where: {
+      email: {
+        equals: email,
+        mode: "insensitive",
+      },
+    },
+    select: { id: true },
   });
 };
 
-export const createTeacherProfileTransaction = async (
+export const findTeacherProfileByTeacherId = (teacherId: string) => {
+  return prisma.teacherProfile.findUnique({
+    where: { teacherId },
+    select: { id: true },
+  });
+};
+
+export const createTeacherProfileTransaction = (
   userId: string,
-  profileData: Parameters<typeof createTeacherProfileRecord>[0],
+  profileData: CreateTeacherProfileInput,
 ) => {
-  return await prisma.$transaction(async (tx) => {
+  return prisma.$transaction(async (tx) => {
     await tx.session.deleteMany({
       where: { userId },
     });
 
-    await tx.user.update({
+    const user = await tx.user.update({
       where: { id: userId },
       data: { emailVerified: true, role: "TEACHER" },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+      },
     });
 
-    return await tx.teacherProfile.create({
+    const profile = await tx.teacherProfile.create({
       data: profileData,
     });
+
+    return { user, profile };
   });
 };
 
-export const updateUserEmailVerified = async (
+export const deleteUserById = (userId: string) => {
+  return prisma.user.delete({
+    where: { id: userId },
+  });
+};
+
+export const findTeacherUserById = (
   userId: string,
-  emailVerified: boolean,
+  db: Prisma.TransactionClient | typeof prisma = prisma,
 ) => {
-  return await prisma.user.update({
-    where: { id: userId },
-    data: { emailVerified, role: "TEACHER" },
-  });
-};
-
-export const deleteUserById = async (userId: string) => {
-  return await prisma.user.delete({
-    where: { id: userId },
-  });
-};
-
-export const findTeacherUserById = async (userId: string) => {
-  return await prisma.user.findUnique({
+  return db.user.findUnique({
     where: { id: userId },
     select: {
       id: true,
@@ -113,23 +107,12 @@ export const findTeacherUserById = async (userId: string) => {
   });
 };
 
-export const updateTeacherUserImage = async (
+export const updateTeacherUserAndProfile = (
   userId: string,
-  imageUrl: string,
+  userUpdateData: Prisma.UserUpdateInput,
+  profileUpdateData: Prisma.TeacherProfileUpdateInput,
 ) => {
-  return await prisma.user.update({
-    where: { id: userId },
-    data: { image: imageUrl },
-    select: { id: true, name: true, image: true },
-  });
-};
-
-export const updateTeacherUserAndProfile = async (
-  userId: string,
-  userUpdateData: Record<string, any>,
-  profileUpdateData: Record<string, any>,
-) => {
-  return await prisma.$transaction(async (tx) => {
+  return prisma.$transaction(async (tx) => {
     if (Object.keys(userUpdateData).length > 0) {
       await tx.user.update({
         where: { id: userId },
@@ -144,6 +127,6 @@ export const updateTeacherUserAndProfile = async (
       });
     }
 
-    return await findTeacherUserById(userId);
+    return findTeacherUserById(userId, tx);
   });
 };

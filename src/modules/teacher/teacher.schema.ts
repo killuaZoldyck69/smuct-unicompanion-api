@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BLOOD_GROUP_VALUES } from "../../constants/enums";
+import { MAX_PASSWORD_LENGTH } from "../../utils/password-validator";
 import { phoneNumberSanitizer, urlSanitizer } from "../../utils/url-validators";
 
 const VALID_DAYS_OF_WEEK = [
@@ -12,15 +13,41 @@ const VALID_DAYS_OF_WEEK = [
   "Saturday",
 ] as const;
 
-export const academicQualificationItemSchema = z.object({
-  id: z.string().optional(),
-  degree: z.string().trim().max(100).optional(),
-  field: z.string().trim().max(150).optional().nullable(),
-  institution: z.string().trim().max(200).optional().nullable(),
-  passingYear: z.union([z.string().trim().max(10), z.number()]).optional().nullable(),
-  year: z.union([z.string().trim().max(10), z.number()]).optional().nullable(),
-  honors: z.string().optional().nullable(),
-});
+export const academicQualificationItemSchema = z
+  .object({
+    id: z.string().trim().max(100).optional(),
+    degree: z.string().trim().max(100).optional(),
+    field: z.string().trim().max(150).optional().nullable(),
+    institution: z.string().trim().max(200).optional().nullable(),
+    passingYear: z
+      .union([z.string().trim().max(10), z.number().int().min(1900).max(2100)])
+      .optional()
+      .nullable(),
+    year: z
+      .union([z.string().trim().max(10), z.number().int().min(1900).max(2100)])
+      .optional()
+      .nullable(),
+    honors: z.string().trim().max(200).optional().nullable(),
+  })
+  .refine(
+    (item) => Boolean(item.degree?.trim() || item.field?.trim()),
+    { message: "Each qualification must include a degree or field" },
+  );
+
+export const strongPasswordSchema = z
+  .string()
+  .min(8, "Password must be at least 8 characters long")
+  .max(
+    MAX_PASSWORD_LENGTH,
+    `Password must not exceed ${MAX_PASSWORD_LENGTH} characters`,
+  )
+  .regex(/[A-Z]/, "Password must contain at least one uppercase letter (A-Z)")
+  .regex(/[a-z]/, "Password must contain at least one lowercase letter (a-z)")
+  .regex(/[0-9]/, "Password must contain at least one number (0-9)")
+  .regex(
+    /[^A-Za-z0-9]/,
+    "Password must contain at least one special character (e.g. !@#$%^&*)",
+  );
 
 export const registerTeacherSchema = z.object({
   body: z.object({
@@ -45,16 +72,10 @@ export const registerTeacherSchema = z.object({
       .email("Must be a valid email address")
       .max(150, "Email must not exceed 150 characters"),
     password: z
-      .string()
-      .min(8, "Password must be at least 8 characters long")
-      .max(100, "Password must not exceed 100 characters")
-      .regex(/[A-Z]/, "Password must contain at least one uppercase letter (A-Z)")
-      .regex(/[a-z]/, "Password must contain at least one lowercase letter (a-z)")
-      .regex(/[0-9]/, "Password must contain at least one number (0-9)")
-      .regex(
-        /[^A-Za-z0-9]/,
-        "Password must contain at least one special character (e.g. !@#$%^&*)",
-      ),
+      .union([z.literal(""), strongPasswordSchema])
+      .nullable()
+      .optional()
+      .transform((val) => (!val ? undefined : val)),
     designation: z
       .string()
       .trim()
@@ -97,9 +118,9 @@ export const registerTeacherSchema = z.object({
     consultationSlots: z
       .array(
         z.object({
-          day: z.string().trim().max(30),
-          startTime: z.string().trim().max(20),
-          endTime: z.string().trim().max(20),
+          day: z.string().trim().min(1, "Consultation day is required").max(30),
+          startTime: z.string().trim().min(1, "Start time is required").max(20),
+          endTime: z.string().trim().min(1, "End time is required").max(20),
         }),
       )
       .max(50, "Maximum 50 consultation slots allowed")
@@ -183,14 +204,4 @@ export const updateTeacherProfileSchema = z.object({
 
 export type UpdateTeacherPayload = z.infer<
   typeof updateTeacherProfileSchema
->["body"];
-
-export const updateTeacherImageSchema = z.object({
-  body: z.object({
-    imageUrl: z.string().url("Must be a valid URL"),
-  }),
-});
-
-export type UpdateTeacherImagePayload = z.infer<
-  typeof updateTeacherImageSchema
 >["body"];

@@ -26,11 +26,18 @@ export const registerTeacher = catchAsync(
       designation: result.profile.designation,
       department: result.profile.department,
       faculty: result.profile.faculty,
+      welcomeEmailSent: result.welcomeEmailSent,
+      ...(result.temporaryPasswordFallback
+        ? { temporaryPasswordFallback: result.temporaryPasswordFallback }
+        : {}),
     };
 
+    res.setHeader("Cache-Control", "no-store");
     res.status(201).json({
       success: true,
-      message: "Teacher registered successfully by Administrator.",
+      message: result.welcomeEmailSent
+        ? "Teacher registered successfully by Administrator."
+        : "Teacher registered successfully, but the welcome email could not be delivered.",
       data: formattedData,
     });
   },

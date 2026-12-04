@@ -216,10 +216,35 @@ export interface SendOtpPayload {
 }
 
 /**
- * Ephemeral tracking set for pending teacher registrations initiated by Admin
- * to suppress redundant email-verification OTP dispatch.
+ * Ephemeral ref-counted tracker for pending teacher registrations initiated by Admin
+ * to suppress redundant email-verification OTP dispatch without concurrent race removal.
  */
-export const pendingTeacherRegistrationEmails = new Set<string>();
+const pendingTeacherRegistrationCounts = new Map<string, number>();
+
+export function markPendingTeacherRegistration(email: string): void {
+  const key = email.toLowerCase().trim();
+  if (!key) return;
+  pendingTeacherRegistrationCounts.set(
+    key,
+    (pendingTeacherRegistrationCounts.get(key) ?? 0) + 1,
+  );
+}
+
+export function unmarkPendingTeacherRegistration(email: string): void {
+  const key = email.toLowerCase().trim();
+  if (!key) return;
+  const current = pendingTeacherRegistrationCounts.get(key) ?? 0;
+  if (current <= 1) {
+    pendingTeacherRegistrationCounts.delete(key);
+  } else {
+    pendingTeacherRegistrationCounts.set(key, current - 1);
+  }
+}
+
+export function isPendingTeacherRegistration(email: string): boolean {
+  const key = email.toLowerCase().trim();
+  return (pendingTeacherRegistrationCounts.get(key) ?? 0) > 0;
+}
 
 /**
  * Tracks timestamps of successfully delivered verification OTP emails so
@@ -303,7 +328,7 @@ export async function sendAuthVerificationOTP({
     (existingUser?.role === "TEACHER" &&
       existingUser.emailVerified &&
       type === "email-verification") ||
-    (pendingTeacherRegistrationEmails.has(normalizedEmail) &&
+    (isPendingTeacherRegistration(normalizedEmail) &&
       type === "email-verification")
   ) {
     console.log(`[AuthEmail] Skipping verification OTP for teacher: ${masked}`);

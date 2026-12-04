@@ -1,19 +1,118 @@
+import { Prisma } from "../../../generated/prisma/client";
 import { auth } from "../../lib/auth";
 import { AppError } from "../../utils/AppError";
-import { envConfig } from "../../config/env";
+import { generateTemporaryPassword } from "../../utils/password-validator";
 import * as teacherRepository from "./teacher.repository";
 import { RegisterTeacherPayload, UpdateTeacherPayload } from "./teacher.schema";
 import {
-  pendingTeacherRegistrationEmails,
+  markPendingTeacherRegistration,
+  unmarkPendingTeacherRegistration,
   sendTeacherWelcomeEmail,
 } from "../../services/auth-email.service";
+import { maskEmail } from "../../lib/email";
 import { appCache } from "../../lib/cache";
 import { sortQualifications } from "../../utils/qualification-order";
+
+interface BetterAuthSignUpResponse {
+  user?: {
+    id: string;
+    name: string;
+    email: string;
+  } | null;
+}
+
+interface ErrorLike {
+  code?: unknown;
+  status?: unknown;
+  statusCode?: unknown;
+  message?: unknown;
+  meta?: { target?: unknown };
+  body?: { code?: unknown; message?: unknown };
+}
+
+function getErrorCode(error: unknown): string | undefined {
+  if (error && typeof error === "object" && "code" in error) {
+    const code = (error as ErrorLike).code;
+    return typeof code === "string" ? code : undefined;
+  }
+  return undefined;
+}
+
+function getP2002ConflictMessage(error: unknown): string {
+  const metaTarget =
+    error && typeof error === "object"
+      ? (error as ErrorLike).meta?.target
+      : undefined;
+  const targetText = Array.isArray(metaTarget)
+    ? metaTarget.join(",").toLowerCase()
+    : typeof metaTarget === "string"
+      ? metaTarget.toLowerCase()
+      : "teacherid";
+
+  if (targetText.includes("teacherid")) {
+    return "This Teacher ID is already registered in the system.";
+  }
+  if (targetText.includes("email")) {
+    return "A user with this email already exists.";
+  }
+  return "A duplicate account record already exists.";
+}
+
+function getSignUpClientErrorDetails(error: unknown): {
+  status: number;
+  message: string;
+} {
+  if (error && typeof error === "object") {
+    const err = error as ErrorLike;
+    const rawStatus =
+      typeof err.status === "number"
+        ? err.status
+        : typeof err.statusCode === "number"
+          ? err.statusCode
+          : 500;
+    const code =
+      (typeof err.body?.code === "string" && err.body.code) ||
+      (typeof err.code === "string" && err.code) ||
+      "";
+    const msg =
+      (typeof err.body?.message === "string" && err.body.message) ||
+      (typeof err.message === "string" && err.message) ||
+      "";
+
+    if (
+      code === "USER_ALREADY_EXISTS" ||
+      (rawStatus === 422 && /already exists/i.test(msg)) ||
+      rawStatus === 409
+    ) {
+      return {
+        status: 409,
+        message: "A user with this email already exists.",
+      };
+    }
+
+    if (rawStatus >= 400 && rawStatus < 500) {
+      return {
+        status: rawStatus,
+        message: msg || "Failed to create core user account.",
+      };
+    }
+  }
+  return { status: 500, message: "Failed to create core user account." };
+}
+
+function toOptionalJsonInput(
+  value: unknown,
+): Prisma.NullableJsonNullValueInput | Prisma.InputJsonValue | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return Prisma.JsonNull;
+  return value as Prisma.InputJsonValue;
+}
 
 export const registerTeacherService = async (data: RegisterTeacherPayload) => {
   const sanitizedTeacherId = data.teacherId.trim();
   const sanitizedEmail = data.email.trim().toLowerCase();
   const sanitizedName = data.name.trim();
+  const effectivePassword = data.password ?? generateTemporaryPassword(12);
 
   // 1. Pre-check: Ensure email is unique (case-insensitive)
   const existingEmail = await teacherRepository.findUserByEmail(sanitizedEmail);
@@ -33,27 +132,25 @@ export const registerTeacherService = async (data: RegisterTeacherPayload) => {
     );
   }
 
-  let authResponse: any;
+  let authResponse: BetterAuthSignUpResponse;
 
-  // Track pending registration to suppress unnecessary OTP dispatch during creation
-  pendingTeacherRegistrationEmails.add(sanitizedEmail);
+  // Ref-counted pending registration suppresses unnecessary OTP dispatch during creation
+  markPendingTeacherRegistration(sanitizedEmail);
 
   try {
     // 3. Create core user account via Better Auth
-    authResponse = await auth.api.signUpEmail({
+    authResponse = (await auth.api.signUpEmail({
       body: {
         email: sanitizedEmail,
-        password: data.password,
+        password: effectivePassword,
         name: sanitizedName,
       },
-    });
-  } catch (error: any) {
-    const status = error.status || error.statusCode || 400;
-    const message =
-      error.body?.message || error.message || "Failed to create core user account";
+    })) as BetterAuthSignUpResponse;
+  } catch (error: unknown) {
+    const { status, message } = getSignUpClientErrorDetails(error);
     throw new AppError(message, status);
   } finally {
-    pendingTeacherRegistrationEmails.delete(sanitizedEmail);
+    unmarkPendingTeacherRegistration(sanitizedEmail);
   }
 
   if (!authResponse?.user) {
@@ -64,90 +161,101 @@ export const registerTeacherService = async (data: RegisterTeacherPayload) => {
 
   try {
     // 4 & 5. Atomically revoke initial session, set TEACHER role, and create profile
-    const advisoryBatch =
-      data.advisoryBatch !== undefined && data.advisoryBatch !== null
-        ? typeof data.advisoryBatch === "string"
-          ? parseInt(data.advisoryBatch, 10)
-          : data.advisoryBatch
-        : undefined;
+    const sortedQualifications = Array.isArray(data.academicQualifications)
+      ? sortQualifications(
+          data.academicQualifications,
+          (q) => q.degree || "",
+          (q) => q.passingYear || q.year || "",
+        )
+      : data.academicQualifications;
 
-    const profile = await teacherRepository.createTeacherProfileTransaction(
-      userId,
-      {
-        userId: userId,
+    const { user, profile } =
+      await teacherRepository.createTeacherProfileTransaction(userId, {
+        userId,
         teacherId: sanitizedTeacherId,
         designation: data.designation.trim(),
         department: data.department.trim(),
         faculty: data.faculty.trim(),
         officeRoom: data.officeRoom?.trim() || undefined,
-        advisoryBatch: isNaN(advisoryBatch as number) ? undefined : advisoryBatch,
+        advisoryBatch: data.advisoryBatch ?? undefined,
         dayOff: data.dayOff?.trim() || undefined,
-        consultationSlots: data.consultationSlots,
+        consultationSlots: toOptionalJsonInput(data.consultationSlots),
         expertiseFields: data.expertiseFields || [],
-        academicQualifications: Array.isArray(data.academicQualifications)
-          ? sortQualifications(
-              data.academicQualifications,
-              (q: any) => q.degree || "",
-              (q: any) => q.passingYear || q.year || "",
-            )
-          : data.academicQualifications,
+        academicQualifications: toOptionalJsonInput(sortedQualifications),
         linkedInUrl: data.linkedInUrl?.trim() || undefined,
         personalWebsiteUrl: data.personalWebsiteUrl?.trim() || undefined,
-      },
-    );
+      });
 
-    // Invalidate user directory and teacher directory in-memory caches
+    // Invalidate user directory, teacher directory, and admin stats caches
     appCache.delPattern(/^users:list/);
     appCache.delPattern(/^directory:teachers/);
+    appCache.del("admin:dashboard-stats");
 
     // Non-blocking welcome email with credentials, academic info, and security warning
+    let welcomeEmailSent = false;
     try {
-      await sendTeacherWelcomeEmail({
+      welcomeEmailSent = await sendTeacherWelcomeEmail({
         name: sanitizedName,
         email: sanitizedEmail,
         teacherId: sanitizedTeacherId,
-        temporaryPassword: data.password,
+        temporaryPassword: effectivePassword,
         designation: data.designation.trim(),
         department: data.department.trim(),
         faculty: data.faculty.trim(),
         officeRoom: data.officeRoom?.trim() || undefined,
       });
-    } catch (emailErr) {
+
+      if (!welcomeEmailSent) {
+        console.warn(
+          `[TeacherService] Account created, but welcome email delivery returned false for ${maskEmail(sanitizedEmail)}.`,
+        );
+      }
+    } catch (emailErr: unknown) {
       console.warn(
-        `[TeacherService] Account created successfully, but welcome email could not be dispatched for ${sanitizedEmail}:`,
-        emailErr,
+        `[TeacherService] Account created, but welcome email failed for ${maskEmail(sanitizedEmail)}:`,
+        emailErr instanceof Error ? emailErr.message : "Unknown email error",
       );
     }
 
-    return { user: authResponse.user, profile };
-  } catch (error: any) {
-    // Rollback orphaned auth user
-    await teacherRepository.deleteUserById(userId);
-    console.error("Teacher Profile creation failed, rolled back user:", error);
-
-    if (error.code === "P2002") {
-      throw new AppError(
-        "This Teacher ID is already registered in the system.",
-        409,
+    return {
+      user,
+      profile,
+      welcomeEmailSent,
+      temporaryPasswordFallback: welcomeEmailSent ? undefined : effectivePassword,
+    };
+  } catch (error: unknown) {
+    // Best-effort rollback of orphaned auth user without masking the root cause
+    try {
+      await teacherRepository.deleteUserById(userId);
+    } catch (rollbackErr: unknown) {
+      console.error(
+        `[TeacherService] Failed to rollback orphaned user ${userId}:`,
+        rollbackErr instanceof Error ? rollbackErr.message : "Unknown rollback error",
       );
+    }
+
+    const errorCode = getErrorCode(error);
+    console.error(
+      `[TeacherService] Teacher profile creation failed (code=${errorCode ?? "unknown"}) for ${maskEmail(sanitizedEmail)}`,
+    );
+
+    if (errorCode === "P2002") {
+      throw new AppError(getP2002ConflictMessage(error), 409);
+    }
+
+    if (error instanceof AppError) {
+      throw error;
     }
 
     throw new AppError(
-      error.message || "Failed to create teacher profile. Database rolled back.",
-      error.statusCode || 500,
+      "Failed to create teacher profile. Database rolled back.",
+      500,
     );
   }
 };
 
 export const getTeacherProfileByUserId = async (userId: string) => {
-  return await teacherRepository.findTeacherUserById(userId);
-};
-
-export const updateTeacherProfileImageService = async (
-  userId: string,
-  imageUrl: string,
-) => {
-  return await teacherRepository.updateTeacherUserImage(userId, imageUrl);
+  return teacherRepository.findTeacherUserById(userId);
 };
 
 export const updateTeacherProfileData = async (
@@ -155,7 +263,7 @@ export const updateTeacherProfileData = async (
   data: UpdateTeacherPayload,
 ) => {
   // 1. Update Core User Data
-  const userUpdateData: Record<string, any> = {};
+  const userUpdateData: Prisma.UserUpdateInput = {};
   if (data.name) userUpdateData.name = data.name.trim();
   if (data.phoneNumber !== undefined)
     userUpdateData.phoneNumber = data.phoneNumber?.trim() || "";
@@ -163,7 +271,7 @@ export const updateTeacherProfileData = async (
     userUpdateData.bloodGroup = data.bloodGroup || null;
 
   // 2. Update Delegated Teacher Profile Data
-  const profileUpdateData: Record<string, any> = {};
+  const profileUpdateData: Prisma.TeacherProfileUpdateInput = {};
   if (data.designation) profileUpdateData.designation = data.designation.trim();
   if (data.administrativeRole !== undefined)
     profileUpdateData.administrativeRole = data.administrativeRole
@@ -178,21 +286,22 @@ export const updateTeacherProfileData = async (
   if (data.dayOff !== undefined)
     profileUpdateData.dayOff = data.dayOff;
   if (data.consultationSlots !== undefined) {
-    profileUpdateData.consultationSlots = data.consultationSlots;
+    profileUpdateData.consultationSlots = toOptionalJsonInput(
+      data.consultationSlots,
+    );
   }
 
   if (data.expertiseFields !== undefined)
     profileUpdateData.expertiseFields = data.expertiseFields;
   if (data.academicQualifications !== undefined) {
-    profileUpdateData.academicQualifications = Array.isArray(
-      data.academicQualifications,
-    )
+    const sorted = Array.isArray(data.academicQualifications)
       ? sortQualifications(
           data.academicQualifications,
-          (q: any) => q.degree || "",
-          (q: any) => q.passingYear || q.year || "",
+          (q) => q.degree || "",
+          (q) => q.passingYear || q.year || "",
         )
       : data.academicQualifications;
+    profileUpdateData.academicQualifications = toOptionalJsonInput(sorted);
   }
   if (data.linkedInUrl !== undefined)
     profileUpdateData.linkedInUrl = data.linkedInUrl;

@@ -263,6 +263,21 @@ export const onboardLimiter = rateLimit({
 });
 
 /**
+ * Admin Teacher Registration Rate Limiter:
+ * 20 faculty account creations per 15 minutes keyed by authenticated admin req.user.id.
+ */
+export const teacherRegisterLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  limit: 20,
+  keyGenerator: createUserKeyGenerator("teacher-register"),
+  message: {
+    success: false,
+    message:
+      "Too many faculty registration attempts. Please try again after 15 minutes.",
+  },
+});
+
+/**
  * OTP Email Dispatch Rate Limiter:
  * Campus-NAT-safe IP shield (60 per 15m per IP); strict per-email limit (3 per 15m)
  * runs inside authBeforeHook once Better Auth parses the JSON request body (API-8).

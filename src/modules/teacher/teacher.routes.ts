@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { requireAuth } from "../../middleware/auth.middleware";
 import { requireAdmin, requireTeacher } from "../../middleware/role.middleware";
+import { teacherRegisterLimiter } from "../../middleware/rateLimit.middleware";
 import { validateRequest } from "../../middleware/validateRequest";
 import {
   profileImageUpload,
@@ -26,6 +27,7 @@ router.post(
   "/register",
   requireAuth,
   requireAdmin,
+  teacherRegisterLimiter,
   validateRequest(registerTeacherSchema),
   registerTeacher,
 );
