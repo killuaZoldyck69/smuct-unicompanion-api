@@ -9,6 +9,7 @@ export const getAllTeachers = catchAsync(
       req.query as unknown as GetTeachersDirectoryQuery,
     );
 
+    res.setHeader("Cache-Control", "private, no-cache");
     res.status(200).json({
       success: true,
       message: "Teachers directory retrieved successfully.",
@@ -19,10 +20,11 @@ export const getAllTeachers = catchAsync(
 );
 
 export const getTeacherDepartments = catchAsync(
-  async (req: Request, res: Response) => {
+  async (_req: Request, res: Response) => {
     const departments =
       await directoryService.getTeacherDepartmentsService();
 
+    res.setHeader("Cache-Control", "private, no-cache");
     res.status(200).json({
       success: true,
       message: "Teacher departments retrieved successfully.",

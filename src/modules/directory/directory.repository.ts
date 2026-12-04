@@ -1,25 +1,41 @@
 import { prisma } from "../../lib/prisma";
 import { Prisma } from "../../../generated/prisma/client";
 import { GetTeachersDirectoryQuery } from "./directory.schema";
+import {
+  DIRECTORY_LIMITS,
+  deduplicateDepartmentNames,
+  expandDirectoryDepartmentAliases,
+  normalizeDirectoryPagination,
+  parseDepartmentFilterValues,
+} from "./directory.domain";
 
 export const findTeachersDirectory = async (
   query?: Partial<GetTeachersDirectoryQuery>,
 ) => {
   const where: Prisma.UserWhereInput = {
     role: "TEACHER",
+    isRestricted: false,
+    teacherProfile: { isNot: null },
   };
 
   const conditions: Prisma.UserWhereInput[] = [];
 
-  if (query?.department?.trim()) {
-    conditions.push({
-      teacherProfile: {
-        department: {
-          equals: query.department.trim(),
-          mode: "insensitive",
+  const departments = parseDepartmentFilterValues(query?.department);
+
+  if (departments.length > 0) {
+    const aliases = expandDirectoryDepartmentAliases(departments);
+    if (aliases.length > 0) {
+      conditions.push({
+        teacherProfile: {
+          OR: aliases.map((alias) => ({
+            department: {
+              equals: alias,
+              mode: "insensitive",
+            },
+          })),
         },
-      },
-    });
+      });
+    }
   }
 
   if (query?.search?.trim()) {
@@ -28,7 +44,6 @@ export const findTeachersDirectory = async (
       OR: [
         { name: { contains: term, mode: "insensitive" } },
         { email: { contains: term, mode: "insensitive" } },
-        { phoneNumber: { contains: term, mode: "insensitive" } },
         {
           teacherProfile: {
             OR: [
@@ -56,7 +71,6 @@ export const findTeachersDirectory = async (
     phoneNumber: true,
     bloodGroup: true,
     role: true,
-    createdAt: true,
     teacherProfile: {
       select: {
         id: true,
@@ -76,10 +90,9 @@ export const findTeachersDirectory = async (
         personalWebsiteUrl: true,
       },
     },
-  };
+  } satisfies Prisma.UserSelect;
 
-  const page = Math.max(1, Number(query?.page) || 1);
-  const limit = Math.max(1, Math.min(100, Number(query?.limit) || 15));
+  const { page, limit } = normalizeDirectoryPagination(query);
   const skip = (page - 1) * limit;
 
   const [teachers, total] = await Promise.all([
@@ -88,9 +101,7 @@ export const findTeachersDirectory = async (
       select,
       skip,
       take: limit,
-      orderBy: {
-        name: "asc",
-      },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
     }),
     prisma.user.count({ where }),
   ]);
@@ -113,7 +124,10 @@ export const findTeacherDepartments = async (): Promise<string[]> => {
   const distinctProfiles = await prisma.teacherProfile.findMany({
     where: {
       department: { not: "" },
-      user: { role: "TEACHER" },
+      user: {
+        role: "TEACHER",
+        isRestricted: false,
+      },
     },
     select: {
       department: true,
@@ -122,9 +136,10 @@ export const findTeacherDepartments = async (): Promise<string[]> => {
     orderBy: {
       department: "asc",
     },
+    take: DIRECTORY_LIMITS.maxDistinctDepartments,
   });
 
-  return distinctProfiles
-    .map((p) => p.department.trim())
-    .filter(Boolean);
+  return deduplicateDepartmentNames(
+    distinctProfiles.map((p) => p.department),
+  );
 };
