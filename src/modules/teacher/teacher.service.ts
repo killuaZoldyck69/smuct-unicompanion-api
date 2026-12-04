@@ -3,7 +3,11 @@ import { auth } from "../../lib/auth";
 import { AppError } from "../../utils/AppError";
 import { generateTemporaryPassword } from "../../utils/password-validator";
 import * as teacherRepository from "./teacher.repository";
-import { RegisterTeacherPayload, UpdateTeacherPayload } from "./teacher.schema";
+import {
+  RegisterTeacherPayload,
+  UpdateTeacherPayload,
+  AdminUpdateTeacherProfilePayload,
+} from "./teacher.schema";
 import {
   markPendingTeacherRegistration,
   unmarkPendingTeacherRegistration,
@@ -260,9 +264,9 @@ export const getTeacherProfileByUserId = async (userId: string) => {
 
 export const updateTeacherProfileData = async (
   userId: string,
-  data: UpdateTeacherPayload,
+  data: UpdateTeacherPayload | AdminUpdateTeacherProfilePayload,
+  options: { allowAdminFields?: boolean } = {},
 ) => {
-  // 1. Update Core User Data
   const userUpdateData: Prisma.UserUpdateInput = {};
   if (data.name) userUpdateData.name = data.name.trim();
   if (data.phoneNumber !== undefined)
@@ -270,21 +274,29 @@ export const updateTeacherProfileData = async (
   if (data.bloodGroup !== undefined)
     userUpdateData.bloodGroup = data.bloodGroup || null;
 
-  // 2. Update Delegated Teacher Profile Data
   const profileUpdateData: Prisma.TeacherProfileUpdateInput = {};
-  if (data.designation) profileUpdateData.designation = data.designation.trim();
-  if (data.administrativeRole !== undefined)
-    profileUpdateData.administrativeRole = data.administrativeRole
-      ? data.administrativeRole.trim()
-      : null;
-  if (data.department) profileUpdateData.department = data.department.trim();
-  if (data.faculty !== undefined) profileUpdateData.faculty = data.faculty;
+  if (options.allowAdminFields) {
+    const adminData = data as AdminUpdateTeacherProfilePayload;
+    if (adminData.designation) {
+      profileUpdateData.designation = adminData.designation.trim();
+    }
+    if (adminData.administrativeRole !== undefined) {
+      profileUpdateData.administrativeRole =
+        adminData.administrativeRole?.trim() || null;
+    }
+    if (adminData.department) {
+      profileUpdateData.department = adminData.department.trim();
+    }
+    if (adminData.faculty) {
+      profileUpdateData.faculty = adminData.faculty.trim();
+    }
+  }
   if (data.officeRoom !== undefined)
-    profileUpdateData.officeRoom = data.officeRoom;
+    profileUpdateData.officeRoom = data.officeRoom?.trim() || null;
   if (data.advisoryBatch !== undefined)
     profileUpdateData.advisoryBatch = data.advisoryBatch;
   if (data.dayOff !== undefined)
-    profileUpdateData.dayOff = data.dayOff;
+    profileUpdateData.dayOff = data.dayOff?.trim() || null;
   if (data.consultationSlots !== undefined) {
     profileUpdateData.consultationSlots = toOptionalJsonInput(
       data.consultationSlots,
@@ -304,9 +316,10 @@ export const updateTeacherProfileData = async (
     profileUpdateData.academicQualifications = toOptionalJsonInput(sorted);
   }
   if (data.linkedInUrl !== undefined)
-    profileUpdateData.linkedInUrl = data.linkedInUrl;
+    profileUpdateData.linkedInUrl = data.linkedInUrl?.trim() || null;
   if (data.personalWebsiteUrl !== undefined)
-    profileUpdateData.personalWebsiteUrl = data.personalWebsiteUrl;
+    profileUpdateData.personalWebsiteUrl =
+      data.personalWebsiteUrl?.trim() || null;
 
   const result = await teacherRepository.updateTeacherUserAndProfile(
     userId,
@@ -314,9 +327,10 @@ export const updateTeacherProfileData = async (
     profileUpdateData,
   );
 
-  // Invalidate user directory and teacher directory in-memory caches
   appCache.delPattern(/^users:list/);
   appCache.delPattern(/^directory:teachers/);
+  appCache.delPattern(/^hub:/);
+  appCache.del("admin:dashboard-stats");
 
   return result;
 };

@@ -84,6 +84,7 @@ model User {
   helpResponseReactions   HelpResponseReaction[]
 
   @@index([role, isRestricted])
+  @@index([role, createdAt(sort: Desc), id(sort: Desc)])
   @@index([isRestricted, updatedAt(sort: Desc)])
   @@index([emailVerified, createdAt])
   @@index([createdAt(sort: Desc)])

@@ -1,10 +1,17 @@
 import { prisma } from "../lib/prisma";
 import { deleteImageFromCloudinary } from "../lib/cloudinary";
+import { appCache } from "../lib/cache";
+import { AppError } from "../utils/AppError";
 import {
   cleanupMarketplaceOrphanImages,
   cleanupLostFoundOrphanImages,
   cleanupMemeOrphanImages,
 } from "./orphan-cleanup.service";
+
+const CLEANUP_BATCH_SIZE = 1000;
+const MAX_EXPIRED_CLEANUP_BATCHES = 10;
+
+let staleCleanupInFlight = false;
 
 export interface CleanupResult {
   unverifiedUsersDeleted: number;
@@ -13,73 +20,150 @@ export interface CleanupResult {
   cutoffTime: string;
 }
 
+async function deleteExpiredRecordsInBatches(
+  model: {
+    findMany: (args: {
+      where: { expiresAt: { lt: Date } };
+      select: { id: true };
+      take: number;
+    }) => Promise<Array<{ id: string }>>;
+    deleteMany: (args: {
+      where: { id: { in: string[] } };
+    }) => Promise<{ count: number }>;
+  },
+  cutoffDate: Date,
+): Promise<number> {
+  let totalDeleted = 0;
+  for (let i = 0; i < MAX_EXPIRED_CLEANUP_BATCHES; i += 1) {
+    const batch = await model.findMany({
+      where: { expiresAt: { lt: cutoffDate } },
+      select: { id: true },
+      take: CLEANUP_BATCH_SIZE,
+    });
+    if (batch.length === 0) break;
+
+    const deleted = await model.deleteMany({
+      where: { id: { in: batch.map((row) => row.id) } },
+    });
+    totalDeleted += deleted.count;
+
+    if (batch.length < CLEANUP_BATCH_SIZE) break;
+  }
+  return totalDeleted;
+}
+
 /**
  * Purges unverified accounts, expired OTP tokens, and stale sessions.
  * @param olderThanHours Threshold in hours after which unverified users are considered abandoned (default: 24h)
  */
-export async function cleanupStaleData(olderThanHours: number = 24): Promise<CleanupResult> {
+export async function cleanupStaleData(
+  olderThanHours: number = 24,
+  options: { throwIfInFlight?: boolean } = {},
+): Promise<CleanupResult> {
   const cutoff = new Date(Date.now() - olderThanHours * 60 * 60 * 1000);
 
-  // 1. Locate abandoned unverified users (bounded per pass to avoid memory spikes)
-  const abandonedUsers = await prisma.user.findMany({
-    where: {
+  if (staleCleanupInFlight) {
+    if (options.throwIfInFlight) {
+      throw new AppError("A maintenance cleanup pass is already running.", 409);
+    }
+    return {
+      unverifiedUsersDeleted: 0,
+      expiredVerificationsDeleted: 0,
+      expiredSessionsDeleted: 0,
+      cutoffTime: cutoff.toISOString(),
+    };
+  }
+
+  staleCleanupInFlight = true;
+
+  try {
+    const eligibilityWhere = {
       emailVerified: false,
       createdAt: { lt: cutoff },
       studentProfile: null,
       teacherProfile: null,
-      role: { not: "ADMIN" }, // Hard safety guard: Never delete an administrator
-    },
-    orderBy: { createdAt: "asc" },
-    take: 500,
-    select: {
-      id: true,
-      image: true,
-    },
-  });
+      role: { not: "ADMIN" as const },
+    };
 
-  let unverifiedUsersDeleted = 0;
+    const { unverifiedUsersDeleted, deletedImages } = await prisma.$transaction(
+      async (tx) => {
+        const candidates = await tx.user.findMany({
+          where: eligibilityWhere,
+          orderBy: { createdAt: "asc" },
+          take: 500,
+          select: {
+            id: true,
+            image: true,
+          },
+        });
 
-  if (abandonedUsers.length > 0) {
-    const userIds = abandonedUsers.map((u) => u.id);
+        if (candidates.length === 0) {
+          return { unverifiedUsersDeleted: 0, deletedImages: [] as string[] };
+        }
 
-    // Clean up any uploaded profile images from Cloudinary
-    for (const u of abandonedUsers) {
-      if (u.image) {
-        deleteImageFromCloudinary(u.image).catch(() => {});
+        const candidateIds = candidates.map((u) => u.id);
+        const deleteOp = await tx.user.deleteMany({
+          where: {
+            id: { in: candidateIds },
+            ...eligibilityWhere,
+          },
+        });
+
+        if (deleteOp.count === 0) {
+          return { unverifiedUsersDeleted: 0, deletedImages: [] as string[] };
+        }
+
+        let survivingIds = new Set<string>();
+        if (deleteOp.count < candidates.length) {
+          const remaining = await tx.user.findMany({
+            where: { id: { in: candidateIds } },
+            select: { id: true },
+          });
+          survivingIds = new Set(remaining.map((r) => r.id));
+        }
+
+        const imagesToDelete = candidates
+          .filter((u) => Boolean(u.image) && !survivingIds.has(u.id))
+          .map((u) => u.image as string);
+
+        return {
+          unverifiedUsersDeleted: deleteOp.count,
+          deletedImages: imagesToDelete,
+        };
+      },
+    );
+
+    if (unverifiedUsersDeleted > 0) {
+      for (const imageUrl of deletedImages) {
+        deleteImageFromCloudinary(imageUrl).catch(() => {});
       }
+      appCache.delPattern(/^users:list/);
+      appCache.del("admin:dashboard-stats");
+
+      console.log(
+        `[Security-Cleanup] Successfully purged ${unverifiedUsersDeleted} abandoned unverified users older than ${olderThanHours} hours.`,
+      );
     }
 
-    // Cascade delete users (Prisma cascade onDelete removes session & account rows)
-    const deleteOp = await prisma.user.deleteMany({
-      where: { id: { in: userIds } },
-    });
-    unverifiedUsersDeleted = deleteOp.count;
-
-    console.log(
-      `[Security-Cleanup] Successfully purged ${unverifiedUsersDeleted} abandoned unverified users older than ${olderThanHours} hours.`,
+    const now = new Date();
+    const expiredVerificationsDeleted = await deleteExpiredRecordsInBatches(
+      prisma.verification,
+      now,
     );
+    const expiredSessionsDeleted = await deleteExpiredRecordsInBatches(
+      prisma.session,
+      now,
+    );
+
+    return {
+      unverifiedUsersDeleted,
+      expiredVerificationsDeleted,
+      expiredSessionsDeleted,
+      cutoffTime: cutoff.toISOString(),
+    };
+  } finally {
+    staleCleanupInFlight = false;
   }
-
-  // 2. Clean up expired OTP verification records (expired after 5 mins)
-  const expiredVerifications = await prisma.verification.deleteMany({
-    where: {
-      expiresAt: { lt: new Date() },
-    },
-  });
-
-  // 3. Clean up expired session records
-  const expiredSessions = await prisma.session.deleteMany({
-    where: {
-      expiresAt: { lt: new Date() },
-    },
-  });
-
-  return {
-    unverifiedUsersDeleted,
-    expiredVerificationsDeleted: expiredVerifications.count,
-    expiredSessionsDeleted: expiredSessions.count,
-    cutoffTime: cutoff.toISOString(),
-  };
 }
 
 /**
@@ -89,18 +173,14 @@ export async function cleanupStaleData(olderThanHours: number = 24): Promise<Cle
 export function startCleanupScheduler(
   intervalMs: number = 60 * 60 * 1000,
 ): () => void {
-  let staleCleanupInFlight = false;
   let orphanCleanupInFlight = false;
 
   const runStaleCleanup = async () => {
     if (staleCleanupInFlight) return;
-    staleCleanupInFlight = true;
     try {
       await cleanupStaleData();
     } catch (err) {
       console.warn("[Security-Cleanup] Scheduled cleanup encountered an issue:", err);
-    } finally {
-      staleCleanupInFlight = false;
     }
   };
 

@@ -43,8 +43,32 @@ export const registerTeacher = catchAsync(
   },
 );
 
-export function formatTeacherProfile(userProfile: any) {
-  const { id: _profileId, ...restProfile } = (userProfile.teacherProfile || {}) as any;
+export interface FormattableTeacherUser {
+  id: string;
+  name: string;
+  email: string;
+  image?: string | null;
+  phoneNumber?: string | null;
+  bloodGroup?: string | null;
+  role: string;
+  teacherProfile?: ({ id?: string } & Record<string, unknown>) | null;
+}
+
+export interface FormattedTeacherProfile extends Record<string, unknown> {
+  id: string;
+  name: string;
+  email: string;
+  image?: string | null;
+  phoneNumber?: string | null;
+  bloodGroup?: string | null;
+  role: string;
+}
+
+export function formatTeacherProfile(
+  userProfile: FormattableTeacherUser,
+): FormattedTeacherProfile {
+  const rawProfile: Record<string, unknown> = userProfile.teacherProfile ?? {};
+  const { id: _profileId, ...restProfile } = rawProfile;
   return {
     ...restProfile,
     id: userProfile.id,

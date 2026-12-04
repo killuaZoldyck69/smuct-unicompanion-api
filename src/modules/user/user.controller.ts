@@ -1,16 +1,15 @@
 import { Request, Response } from "express";
 import { catchAsync } from "../../utils/catchAsync";
 import * as userService from "./user.service";
+import { GetUsersQuery } from "./user.schema";
 import { MulterFile } from "../upload/upload.service";
 
 export const getAllUsers = catchAsync(async (req: Request, res: Response) => {
-  const result = await userService.getAllUsersService(req.query as any);
-
-  // Set HTTP caching headers for client & reverse proxy (private, short max-age, stale-while-revalidate)
-  res.setHeader(
-    "Cache-Control",
-    "private, max-age=30, stale-while-revalidate=60",
+  const result = await userService.getAllUsersService(
+    req.query as unknown as GetUsersQuery,
   );
+
+  res.setHeader("Cache-Control", "private, no-cache");
 
   res.status(200).json({
     success: true,
@@ -38,8 +37,8 @@ export const updateGoogleDriveConnectionStatus = catchAsync(
 
 export const restrictUser = catchAsync(async (req: Request, res: Response) => {
   const id = req.params.id as string;
-  const callerId = req.user?.id;
-  const isRestricted = req.body?.isRestricted !== false;
+  const callerId = req.user.id;
+  const { isRestricted } = req.body;
 
   const result = await userService.restrictUserService(
     id,
@@ -68,19 +67,6 @@ export const deleteMyAccount = catchAsync(
     });
   },
 );
-
-export const deleteUser = catchAsync(async (req: Request, res: Response) => {
-  const id = req.params.id as string;
-  const callerId = req.user?.id;
-
-  const result = await userService.deleteUserService(id, callerId);
-
-  res.status(200).json({
-    success: true,
-    message: "User account has been restricted successfully.",
-    data: result,
-  });
-});
 
 export const updateStudentRole = catchAsync(
   async (req: Request, res: Response) => {
@@ -176,9 +162,10 @@ export const updateUserProfileImage = catchAsync(
 
 export const runMaintenanceCleanup = catchAsync(
   async (req: Request, res: Response) => {
-    const hours = req.query?.hours ? Number(req.query.hours) : 24;
+    const hours =
+      typeof req.query?.hours === "number" ? req.query.hours : 24;
     const { cleanupStaleData } = await import("../../services/cleanup.service");
-    const result = await cleanupStaleData(hours);
+    const result = await cleanupStaleData(hours, { throwIfInFlight: true });
 
     res.status(200).json({
       success: true,

@@ -1,3 +1,4 @@
+import { Prisma } from "../../../generated/prisma/client";
 import { AppError } from "../../utils/AppError";
 import * as userRepository from "./user.repository";
 import {
@@ -20,166 +21,208 @@ import {
   hashAccountIdentifier,
 } from "../../utils/account-deletion-guard";
 import { isSafePublicHttpsUrl } from "../../utils/url-validators";
+import {
+  expandDirectoryDepartmentAliases,
+  resolveCanonicalDepartmentCode,
+} from "../directory/directory.domain";
 import * as teacherService from "../teacher/teacher.service";
 import * as studentService from "../student/student.service";
-import { UpdateTeacherPayload } from "../teacher/teacher.schema";
+import { AdminUpdateTeacherProfilePayload } from "../teacher/teacher.schema";
 import { revokeEncryptedDriveTokenBestEffort } from "../google-drive/google-drive.service";
 
-const DEPARTMENT_ALIASES: Record<string, string[]> = {
-  CSE: ["computer science and engineering", "cse", "computer science"],
-  CSIT: ["computer science and information technology", "csit", "information technology"],
-  AMMT: ["apparel manufacturing management and technology", "ammt", "apparel"],
-  FDT: ["fashion design and technology", "fdt", "fashion design"],
-  IA: ["interior architecture", "ia", "interior design"],
-  GDM: ["graphic design and multimedia", "gdm", "graphic design"],
-  ARCH: ["architecture", "arch"],
-  BBA: ["business administration", "bba", "business"],
-  ENG: ["english", "eng"],
-  LAW: ["law", "llb", "llm"],
-  SOC: ["sociology & anthropology", "sociology", "anthropology", "soc"],
-  BAN: ["bangla", "ban"],
-  "G&P": ["government & politics", "government and politics", "g&p", "gp"],
-  IS: ["islamic studies", "is"],
-  FA: ["fine arts", "fine art", "fa"],
-  MUS: ["music", "mus"],
-  DAN: ["dance", "dan"],
-};
+const ADMIN_USERS_MAX_CACHED_PAGE = 10;
+
+function invalidateUserDirectoryCaches(options: {
+  directory?: "STUDENT" | "TEACHER" | "BOTH";
+  hubs?: boolean;
+  dashboardStats?: boolean;
+} = {}): void {
+  appCache.delPattern(/^users:list/);
+  if (options.directory === "STUDENT" || options.directory === "BOTH") {
+    appCache.delPattern(/^directory:students/);
+  }
+  if (options.directory === "TEACHER" || options.directory === "BOTH") {
+    appCache.delPattern(/^directory:teachers/);
+  }
+  if (options.hubs) {
+    appCache.delPattern(/^hub:/);
+  }
+  if (options.dashboardStats) {
+    appCache.del("admin:dashboard-stats");
+  }
+}
+
+async function assertStudentAccount(id: string) {
+  const user = await userRepository.findUserWithStudentProfile(id);
+  if (!user) {
+    throw new AppError("User not found.", 404);
+  }
+  if (user.role !== "STUDENT" || !user.studentProfile) {
+    throw new AppError(
+      "This action can only be performed on student accounts.",
+      400,
+    );
+  }
+  return user;
+}
+
+async function assertTeacherAccount(id: string) {
+  const user = await userRepository.findUserWithTeacherProfile(id);
+  if (!user) {
+    throw new AppError("User not found.", 404);
+  }
+  if (user.role !== "TEACHER" || !user.teacherProfile) {
+    throw new AppError(
+      "This action can only be performed on faculty accounts.",
+      400,
+    );
+  }
+  return user;
+}
+
+export function expandAdminDepartmentAliases(department: string): string[] {
+  const trimmed = department.trim();
+  if (!trimmed || trimmed.toLowerCase() === "all") return [];
+  return expandDirectoryDepartmentAliases([trimmed]);
+}
+
+export function resolveAdminUsersListCacheKey(params: {
+  role?: string;
+  department?: string;
+  tag?: string;
+  search?: string;
+  page: number;
+  limit: number;
+}): string | null {
+  if (params.search?.trim() || params.page > ADMIN_USERS_MAX_CACHED_PAGE) {
+    return null;
+  }
+
+  let deptKey = "ALL";
+  if (params.department?.trim() && params.department.trim().toLowerCase() !== "all") {
+    const canonical = resolveCanonicalDepartmentCode(params.department);
+    if (!canonical) {
+      return null;
+    }
+    deptKey = canonical;
+  }
+
+  return `users:list:${params.role || "ALL"}:${deptKey}:${params.tag || "ALL"}:${params.page}:${params.limit}`;
+}
 
 export const getAllUsersService = async (query?: GetUsersQuery) => {
-  const page = Math.max(1, Number(query?.page) || 1);
-  const limit = Math.max(1, Math.min(100, Number(query?.limit) || 20));
+  const page = query?.page ?? 1;
+  const limit = query?.limit ?? 20;
   const skip = (page - 1) * limit;
 
   const role = query?.role;
   const department = query?.department;
   const tag = query?.tag;
-  const search = query?.search?.trim() || "";
+  const search = query?.search || "";
 
-  // Deterministic cache key for in-memory caching
-  const cacheKey = `users:list:${role || "ALL"}:${department || "ALL"}:${tag || "ALL"}:${search}:${page}:${limit}`;
+  const fetchUsers = async () => {
+    const conditions: Prisma.UserWhereInput[] = [];
 
-  return await appCache.getOrSet(
-    cacheKey,
-    async () => {
-      const conditions: any[] = [];
+    // 1. Filter by Role (STUDENT | TEACHER | ADMIN)
+    if (role) {
+      conditions.push({ role });
+    }
 
-      // 1. Filter by Role (STUDENT | TEACHER | ADMIN)
-      if (role) {
-        conditions.push({ role });
+    // 2. Filter by Department (Catalog-backed alias expansion)
+    const aliases = department ? expandAdminDepartmentAliases(department) : [];
+    if (aliases.length > 0) {
+      const deptOrFilters = aliases.map((alias) => ({
+        department: { contains: alias, mode: "insensitive" as const },
+      }));
+
+      if (role === "STUDENT") {
+        conditions.push({
+          studentProfile: {
+            OR: deptOrFilters,
+          },
+        });
+      } else if (role === "TEACHER") {
+        conditions.push({
+          teacherProfile: {
+            OR: deptOrFilters,
+          },
+        });
+      } else {
+        conditions.push({
+          OR: [
+            { studentProfile: { OR: deptOrFilters } },
+            { teacherProfile: { OR: deptOrFilters } },
+          ],
+        });
       }
+    }
 
-      // 2. Filter by Department (Short Code or Full Name with Aliases)
-      if (department && department !== "All") {
-        const deptKey = department.trim().toUpperCase();
-        const aliases = DEPARTMENT_ALIASES[deptKey] || [department.trim().toLowerCase()];
+    if (role === "STUDENT" && tag === "CR") {
+      conditions.push({ studentProfile: { isCR: true } });
+    }
 
-        if (role === "STUDENT") {
-          conditions.push({
-            studentProfile: {
-              OR: aliases.map((alias) => ({
-                department: { contains: alias, mode: "insensitive" },
-              })),
-            },
-          });
-        } else if (role === "TEACHER") {
-          conditions.push({
-            teacherProfile: {
-              OR: aliases.map((alias) => ({
-                department: { contains: alias, mode: "insensitive" },
-              })),
-            },
-          });
-        } else {
-          conditions.push({
-            OR: [
-              {
-                studentProfile: {
-                  OR: aliases.map((alias) => ({
-                    department: { contains: alias, mode: "insensitive" },
-                  })),
-                },
-              },
-              {
-                teacherProfile: {
-                  OR: aliases.map((alias) => ({
-                    department: { contains: alias, mode: "insensitive" },
-                  })),
-                },
-              },
-            ],
-          });
-        }
+    // 4. Multi-field Search (name, email, phone, studentId, teacherId, department, designation)
+    if (search) {
+      const studentSearchFilters: Prisma.UserWhereInput[] = [
+        { studentProfile: { studentId: { contains: search, mode: "insensitive" } } },
+        { studentProfile: { department: { contains: search, mode: "insensitive" } } },
+      ];
+      const teacherSearchFilters: Prisma.UserWhereInput[] = [
+        { teacherProfile: { teacherId: { contains: search, mode: "insensitive" } } },
+        { teacherProfile: { department: { contains: search, mode: "insensitive" } } },
+        { teacherProfile: { designation: { contains: search, mode: "insensitive" } } },
+      ];
+      const baseFilters: Prisma.UserWhereInput[] = [
+        { name: { contains: search, mode: "insensitive" } },
+        { email: { contains: search, mode: "insensitive" } },
+        { phoneNumber: { contains: search, mode: "insensitive" } },
+      ];
+
+      if (role === "STUDENT") {
+        conditions.push({ OR: [...baseFilters, ...studentSearchFilters] });
+      } else if (role === "TEACHER") {
+        conditions.push({ OR: [...baseFilters, ...teacherSearchFilters] });
+      } else {
+        conditions.push({
+          OR: [...baseFilters, ...studentSearchFilters, ...teacherSearchFilters],
+        });
       }
+    }
 
-      // 3. Filter by Student Role Tags (CR)
-      if (role === "STUDENT" && tag && tag !== "ALL") {
-        if (tag === "CR") {
-          conditions.push({ studentProfile: { isCR: true } });
-        }
-      }
+    const where: Prisma.UserWhereInput =
+      conditions.length > 0 ? { AND: conditions } : {};
 
-      // 4. Multi-field Search (name, email, phone, studentId, teacherId, department, designation)
-      if (search) {
-        if (role === "STUDENT") {
-          conditions.push({
-            OR: [
-              { name: { contains: search, mode: "insensitive" } },
-              { email: { contains: search, mode: "insensitive" } },
-              { phoneNumber: { contains: search, mode: "insensitive" } },
-              { studentProfile: { studentId: { contains: search, mode: "insensitive" } } },
-              { studentProfile: { department: { contains: search, mode: "insensitive" } } },
-            ],
-          });
-        } else if (role === "TEACHER") {
-          conditions.push({
-            OR: [
-              { name: { contains: search, mode: "insensitive" } },
-              { email: { contains: search, mode: "insensitive" } },
-              { phoneNumber: { contains: search, mode: "insensitive" } },
-              { teacherProfile: { teacherId: { contains: search, mode: "insensitive" } } },
-              { teacherProfile: { department: { contains: search, mode: "insensitive" } } },
-              { teacherProfile: { designation: { contains: search, mode: "insensitive" } } },
-            ],
-          });
-        } else {
-          conditions.push({
-            OR: [
-              { name: { contains: search, mode: "insensitive" } },
-              { email: { contains: search, mode: "insensitive" } },
-              { phoneNumber: { contains: search, mode: "insensitive" } },
-              { studentProfile: { studentId: { contains: search, mode: "insensitive" } } },
-              { studentProfile: { department: { contains: search, mode: "insensitive" } } },
-              { teacherProfile: { teacherId: { contains: search, mode: "insensitive" } } },
-              { teacherProfile: { department: { contains: search, mode: "insensitive" } } },
-              { teacherProfile: { designation: { contains: search, mode: "insensitive" } } },
-            ],
-          });
-        }
-      }
+    const [users, total] = await Promise.all([
+      userRepository.findUsersWithProfiles(where, skip, limit),
+      userRepository.countUsers(where),
+    ]);
 
-      const where: any = {};
-      if (conditions.length > 0) {
-        where.AND = conditions;
-      }
+    return {
+      data: users,
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+        hasMore: page * limit < total,
+      },
+    };
+  };
 
-      const [users, total] = await Promise.all([
-        userRepository.findUsersWithProfiles(where, skip, limit),
-        userRepository.countUsers(where),
-      ]);
+  const cacheKey = resolveAdminUsersListCacheKey({
+    role,
+    department,
+    tag,
+    search,
+    page,
+    limit,
+  });
 
-      return {
-        data: users,
-        meta: {
-          page,
-          limit,
-          total,
-          totalPages: Math.ceil(total / limit),
-          hasMore: page * limit < total,
-        },
-      };
-    },
-    60, // 60 seconds TTL cache
-  );
+  if (!cacheKey) {
+    return fetchUsers();
+  }
+
+  return appCache.getOrSet(cacheKey, fetchUsers, 60);
 };
 
 export const updateGoogleDriveConnectionStatusService = async (
@@ -200,45 +243,36 @@ export const updateGoogleDriveConnectionStatusService = async (
 
 export const restrictUserService = async (
   id: string,
-  callerId?: string,
+  callerId: string,
   isRestricted: boolean = true,
 ) => {
-  if (callerId && id === callerId) {
+  if (!callerId) {
+    throw new AppError("Administrator identity is required.", 401);
+  }
+  if (id === callerId) {
     throw new AppError("Administrators cannot restrict their own account.", 400);
   }
 
-  const existingUser = await userRepository.findUserById(id);
-
-  if (!existingUser) {
-    throw new AppError("User not found.", 404);
-  }
-
-  if (existingUser.role === "ADMIN") {
-    throw new AppError("Administrator accounts cannot be restricted.", 403);
-  }
-
-  // Update restriction status
-  const updatedUser = await userRepository.setUserRestrictedById(
+  const result = await userRepository.setUserRestrictedWithSessionRevocation(
     id,
     isRestricted,
   );
 
-  // If restricting, terminate all active sessions so the user is immediately logged out
-  if (isRestricted) {
-    await userRepository.revokeAllUserSessions(id);
+  if (result.status === "NOT_FOUND") {
+    throw new AppError("User not found.", 404);
   }
 
-  // Invalidate in-memory user list & public directory caches
-  appCache.delPattern(/^users:list/);
-  appCache.delPattern(/^directory:students/);
-  appCache.delPattern(/^directory:teachers/);
+  if (result.status === "ADMIN_FORBIDDEN") {
+    throw new AppError("Administrator accounts cannot be restricted.", 403);
+  }
 
-  return updatedUser;
-};
+  invalidateUserDirectoryCaches({
+    directory: "BOTH",
+    hubs: true,
+    dashboardStats: true,
+  });
 
-export const deleteUserService = async (id: string, callerId?: string) => {
-  // Account restriction instead of permanent deletion to prevent spam re-registration
-  return await restrictUserService(id, callerId, true);
+  return result.user;
 };
 
 export function assertSelfDeletionAllowed(context: {
@@ -342,110 +376,72 @@ export const updateStudentRoleService = async (
   id: string,
   action: UpdateRolePayload["action"],
 ) => {
-  // Verify user exists and retrieve their student profile
-  const user = await userRepository.findUserWithStudentProfile(id);
+  await assertStudentAccount(id);
 
-  if (!user) {
-    throw new AppError("User not found.", 404);
-  }
+  const updatedProfile = await userRepository.updateStudentProfileByUserId(id, {
+    isCR: action === "MAKE_CR",
+  });
 
-  if (user.role !== "STUDENT" || !user.studentProfile) {
-    throw new AppError(
-      "This action can only be performed on student accounts.",
-      400,
-    );
-  }
+  invalidateUserDirectoryCaches({ directory: "STUDENT", hubs: true });
 
-  // Determine the boolean flags based on the requested action
-  let updateData = {};
-  if (action === "MAKE_CR") {
-    updateData = { isCR: true };
-  } else if (action === "REMOVE_ROLE") {
-    updateData = { isCR: false };
-  }
-
-  // Invalidate in-memory user list & student directory caches
-  appCache.delPattern(/^users:list/);
-  appCache.delPattern(/^directory:students/);
-
-  // Apply the update to the delegated StudentProfile
-  return await userRepository.updateStudentProfileByUserId(id, updateData);
+  return updatedProfile;
 };
 
 export const updateTeacherPositionService = async (
   id: string,
   payload: UpdateTeacherPositionPayload,
 ) => {
-  const user = await userRepository.findUserWithTeacherProfile(id);
-
-  if (!user) {
-    throw new AppError("User not found.", 404);
-  }
-
-  if (user.role !== "TEACHER" || !user.teacherProfile) {
-    throw new AppError(
-      "This action can only be performed on faculty accounts.",
-      400,
-    );
-  }
+  await assertTeacherAccount(id);
 
   const updateData: { designation?: string; administrativeRole?: string | null } = {};
-
   if (payload.designation !== undefined) {
-    updateData.designation = payload.designation.trim();
+    updateData.designation = payload.designation;
   }
-
   if (payload.administrativeRole !== undefined) {
-    updateData.administrativeRole = payload.administrativeRole
-      ? payload.administrativeRole.trim()
-      : null;
+    updateData.administrativeRole = payload.administrativeRole || null;
   }
 
-  // Invalidate in-memory user list & directory caches
-  appCache.delPattern(/^users:list/);
-  appCache.delPattern(/^directory:teachers/);
+  const updatedProfile = await userRepository.updateTeacherProfileByUserId(
+    id,
+    updateData,
+  );
 
-  return await userRepository.updateTeacherProfileByUserId(id, updateData);
+  invalidateUserDirectoryCaches({ directory: "TEACHER", hubs: true });
+
+  return updatedProfile;
 };
 
 export const adminUpdateTeacherProfileService = async (
   id: string,
-  payload: UpdateTeacherPayload,
+  payload: AdminUpdateTeacherProfilePayload,
 ) => {
-  const user = await userRepository.findUserWithTeacherProfile(id);
+  await assertTeacherAccount(id);
 
-  if (!user) {
-    throw new AppError("User not found.", 404);
-  }
-
-  if (user.role !== "TEACHER" || !user.teacherProfile) {
-    throw new AppError(
-      "This action can only be performed on faculty accounts.",
-      400,
-    );
-  }
-
-  return await teacherService.updateTeacherProfileData(id, payload);
+  return teacherService.updateTeacherProfileData(id, payload, {
+    allowAdminFields: true,
+  });
 };
 
 export const adminUpdateStudentProfileService = async (
   id: string,
   payload: AdminUpdateStudentProfilePayload,
 ) => {
-  const user = await userRepository.findUserWithStudentProfile(id);
+  await assertStudentAccount(id);
 
-  if (!user) {
-    throw new AppError("User not found.", 404);
+  try {
+    return await studentService.updateStudentProfileData(id, payload);
+  } catch (error: unknown) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      throw new AppError(
+        "This Student ID is already registered to another student.",
+        409,
+      );
+    }
+    throw error;
   }
-
-  if (user.role !== "STUDENT" || !user.studentProfile) {
-    throw new AppError(
-      "This action can only be performed on student accounts.",
-      400,
-    );
-  }
-
-  return await studentService.updateStudentProfileData(id, payload);
 };
 
 export const updateUserProfileImageService = async (
@@ -496,15 +492,7 @@ export const updateUserProfileImageService = async (
     finalImageUrl,
   );
 
-  if (!updatedUser) {
-    throw new AppError("User not found.", 404);
-  }
-
-  // Invalidate in-memory user list & directory caches
-  appCache.delPattern(/^users:list/);
-  appCache.delPattern(/^directory:students/);
-  appCache.delPattern(/^directory:teachers/);
-  appCache.delPattern(/^hub:/);
+  invalidateUserDirectoryCaches({ directory: "BOTH", hubs: true });
 
   // Storage cleanup optimization: delete previous image from Cloudinary
   if (previousImage && previousImage !== finalImageUrl) {

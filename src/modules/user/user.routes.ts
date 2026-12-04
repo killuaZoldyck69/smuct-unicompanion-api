@@ -15,16 +15,16 @@ import {
   getUsersQuerySchema,
   restrictUserSchema,
   updateTeacherPositionSchema,
+  adminUpdateTeacherProfileSchema,
   adminUpdateStudentProfileSchema,
+  maintenanceCleanupSchema,
   updateGoogleDriveStatusSchema,
   deleteMyAccountSchema,
   profileImageBodySchema,
 } from "./user.schema";
-import { updateTeacherProfileSchema } from "../teacher/teacher.schema";
 import {
   getAllUsers,
   deleteMyAccount,
-  deleteUser,
   restrictUser,
   updateStudentRole,
   updateTeacherPosition,
@@ -59,11 +59,43 @@ export const googleDriveStatusLimiter = rateLimit({
   },
 });
 
+export const adminUsersReadLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 60,
+  keyGenerator: createUserKeyGenerator("admin-users-read"),
+  message: {
+    success: false,
+    message: "Too many directory read requests. Please wait a moment.",
+  },
+});
+
+export const adminUsersWriteLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  keyGenerator: createUserKeyGenerator("admin-users-write"),
+  message: {
+    success: false,
+    message: "Too many user management changes. Please wait a few minutes.",
+  },
+});
+
+export const adminCleanupLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  keyGenerator: createUserKeyGenerator("admin-users-cleanup"),
+  message: {
+    success: false,
+    message: "Too many cleanup triggers. Please wait 15 minutes.",
+  },
+});
+
 // POST /api/users/maintenance/cleanup - Trigger unverified accounts & expired tokens cleanup (Admin Only)
 router.post(
   "/maintenance/cleanup",
   requireAuth,
   requireAdmin,
+  adminCleanupLimiter,
+  validateRequest(maintenanceCleanupSchema),
   runMaintenanceCleanup,
 );
 
@@ -102,18 +134,17 @@ router.get(
   "/",
   requireAuth,
   requireAdmin,
+  adminUsersReadLimiter,
   validateRequest(getUsersQuerySchema),
   getAllUsers,
 );
-
-// DELETE /api/users/:id - Restrict User (Admin Only, soft restriction preventing re-registration)
-router.delete("/:id", requireAuth, requireAdmin, deleteUser);
 
 // PATCH /api/users/:id/restrict - Restrict or Unrestrict User (Admin Only)
 router.patch(
   "/:id/restrict",
   requireAuth,
   requireAdmin,
+  adminUsersWriteLimiter,
   validateRequest(restrictUserSchema),
   restrictUser,
 );
@@ -123,6 +154,7 @@ router.patch(
   "/:id/role",
   requireAuth,
   requireAdmin,
+  adminUsersWriteLimiter,
   validateRequest(updateRoleSchema),
   updateStudentRole,
 );
@@ -132,6 +164,7 @@ router.patch(
   "/:id/teacher-position",
   requireAuth,
   requireAdmin,
+  adminUsersWriteLimiter,
   validateRequest(updateTeacherPositionSchema),
   updateTeacherPosition,
 );
@@ -141,7 +174,8 @@ router.patch(
   "/:id/teacher-profile",
   requireAuth,
   requireAdmin,
-  validateRequest(updateTeacherProfileSchema),
+  adminUsersWriteLimiter,
+  validateRequest(adminUpdateTeacherProfileSchema),
   adminUpdateTeacherProfile,
 );
 
@@ -150,6 +184,7 @@ router.patch(
   "/:id/student-profile",
   requireAuth,
   requireAdmin,
+  adminUsersWriteLimiter,
   validateRequest(adminUpdateStudentProfileSchema),
   adminUpdateStudentProfile,
 );

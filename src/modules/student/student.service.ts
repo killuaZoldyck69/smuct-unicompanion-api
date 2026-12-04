@@ -1,7 +1,9 @@
+import { Prisma } from "../../../generated/prisma/client";
 import { AppError } from "../../utils/AppError";
 import { prisma } from "../../lib/prisma";
 import * as studentRepository from "./student.repository";
 import { OnboardStudentPayload, UpdateProfilePayload } from "./student.schema";
+import { AdminUpdateStudentProfilePayload } from "../user/user.schema";
 import { appCache } from "../../lib/cache";
 import { envConfig } from "../../config/env";
 import {
@@ -71,36 +73,34 @@ export const onboardStudentService = async (
   return created;
 };
 
-export const updateProfileImageService = async (
+export const updateProfileImageService = (
   userId: string,
   imageUrl: string,
 ) => {
-  return await studentRepository.updateStudentUserImage(userId, imageUrl);
+  return studentRepository.updateStudentUserImage(userId, imageUrl);
 };
 
-export const getStudentProfileByUserId = async (userId: string) => {
-  return await studentRepository.findStudentUserById(userId);
+export const getStudentProfileByUserId = (userId: string) => {
+  return studentRepository.findStudentUserById(userId);
 };
 
 export const updateStudentProfileData = async (
   userId: string,
-  data: UpdateProfilePayload | any,
+  data: UpdateProfilePayload | AdminUpdateStudentProfilePayload,
 ) => {
-  // 1. User table updates
-  const userUpdateData: Record<string, any> = {};
+  const userUpdateData: Prisma.UserUpdateInput = {};
   if (data.name) userUpdateData.name = data.name.trim();
   if (data.phoneNumber !== undefined)
     userUpdateData.phoneNumber = data.phoneNumber?.trim() || "";
   if (data.bloodGroup !== undefined)
     userUpdateData.bloodGroup = data.bloodGroup || null;
 
-  // 2. StudentProfile table updates
-  const profileUpdateData: Record<string, any> = {};
-  if (data.studentId !== undefined)
+  const profileUpdateData: Prisma.StudentProfileUpdateInput = {};
+  if ("studentId" in data && data.studentId !== undefined)
     profileUpdateData.studentId = data.studentId.trim();
   if (data.faculty !== undefined)
     profileUpdateData.faculty = data.faculty.trim();
-  if (data.department !== undefined)
+  if ("department" in data && data.department !== undefined)
     profileUpdateData.department = data.department.trim();
   if (data.program !== undefined)
     profileUpdateData.program = data.program.trim();
@@ -110,7 +110,7 @@ export const updateStudentProfileData = async (
   if (data.section !== undefined) profileUpdateData.section = data.section.trim();
   if (data.currentTerm !== undefined)
     profileUpdateData.currentTerm = data.currentTerm ? data.currentTerm.trim() : null;
-  if (data.isCR !== undefined)
+  if ("isCR" in data && data.isCR !== undefined)
     profileUpdateData.isCR = Boolean(data.isCR);
   if (data.skills !== undefined)
     profileUpdateData.skills = Array.isArray(data.skills) ? data.skills : [];
@@ -127,9 +127,10 @@ export const updateStudentProfileData = async (
     profileUpdateData,
   );
 
-  // Invalidate in-memory caches
   appCache.delPattern(/^users:list/);
   appCache.delPattern(/^directory:students/);
+  appCache.delPattern(/^hub:/);
+  appCache.del("admin:dashboard-stats");
 
   return result;
 };

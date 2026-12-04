@@ -144,64 +144,98 @@ export type RegisterTeacherPayload = z.infer<
   typeof registerTeacherSchema
 >["body"];
 
+const baseTeacherProfileUpdateFields = {
+  name: z.string().trim().min(2).max(100).optional(),
+  phoneNumber: phoneNumberSanitizer.optional().nullable(),
+  bloodGroup: z.enum(BLOOD_GROUP_VALUES).nullable().optional(),
+  officeRoom: z
+    .string()
+    .trim()
+    .max(20)
+    .regex(/^\d*$/, "Office room must contain numbers only")
+    .optional()
+    .nullable(),
+  advisoryBatch: z
+    .union([
+      z.number().int().positive().max(99999),
+      z
+        .string()
+        .trim()
+        .regex(/^\d+$/)
+        .transform(Number)
+        .pipe(z.number().int().positive().max(99999)),
+    ])
+    .nullable()
+    .optional(),
+  dayOff: z
+    .enum(VALID_DAYS_OF_WEEK)
+    .or(z.literal(""))
+    .nullable()
+    .optional(),
+  consultationSlots: z
+    .array(
+      z.object({
+        day: z.string().trim().min(1, "Consultation day is required").max(30),
+        startTime: z.string().trim().min(1, "Start time is required").max(20),
+        endTime: z.string().trim().min(1, "End time is required").max(20),
+      }),
+    )
+    .max(50)
+    .nullable()
+    .optional(),
+  expertiseFields: z
+    .array(z.string().trim().min(1).max(100))
+    .max(50)
+    .optional(),
+  academicQualifications: z
+    .array(academicQualificationItemSchema)
+    .max(20)
+    .optional()
+    .nullable(),
+  linkedInUrl: urlSanitizer.optional().nullable(),
+  personalWebsiteUrl: urlSanitizer.optional().nullable(),
+};
+
 export const updateTeacherProfileSchema = z.object({
-  body: z.object({
-    name: z.string().trim().min(2).max(100).optional(),
-    phoneNumber: phoneNumberSanitizer.optional().nullable(),
-    bloodGroup: z.enum(BLOOD_GROUP_VALUES).nullable().optional(),
-    designation: z.string().trim().max(100).optional(),
-    administrativeRole: z.string().trim().max(100).nullable().optional(),
-    department: z.string().trim().max(100).optional(),
-    faculty: z.string().trim().max(100).optional(),
-    officeRoom: z
+  body: z.object(baseTeacherProfileUpdateFields),
+});
+
+export const adminTeacherProfileUpdateBodySchema = z
+  .object({
+    ...baseTeacherProfileUpdateFields,
+    designation: z
       .string()
       .trim()
-      .max(20)
-      .regex(/^\d*$/, "Office room must contain numbers only")
-      .optional()
-      .nullable(),
-    advisoryBatch: z
-      .union([
-        z.number().int().positive().max(99999),
-        z
-          .string()
-          .trim()
-          .regex(/^\d+$/)
-          .transform(Number)
-          .pipe(z.number().int().positive().max(99999)),
-      ])
+      .min(2, "Designation must be at least 2 characters")
+      .max(100, "Designation must not exceed 100 characters")
+      .optional(),
+    administrativeRole: z
+      .string()
+      .trim()
+      .max(100, "Administrative role must not exceed 100 characters")
       .nullable()
       .optional(),
-    dayOff: z
-      .enum(VALID_DAYS_OF_WEEK)
-      .or(z.literal(""))
-      .nullable()
+    department: z
+      .string()
+      .trim()
+      .min(1, "Department cannot be empty")
+      .max(100, "Department must not exceed 100 characters")
       .optional(),
-    consultationSlots: z
-      .array(
-        z.object({
-          day: z.string().trim().min(1, "Consultation day is required").max(30),
-          startTime: z.string().trim().min(1, "Start time is required").max(20),
-          endTime: z.string().trim().min(1, "End time is required").max(20),
-        }),
-      )
-      .max(50)
-      .nullable()
+    faculty: z
+      .string()
+      .trim()
+      .min(1, "Faculty cannot be empty")
+      .max(100, "Faculty must not exceed 100 characters")
       .optional(),
-    expertiseFields: z
-      .array(z.string().trim().min(1).max(100))
-      .max(50)
-      .optional(),
-    academicQualifications: z
-      .array(academicQualificationItemSchema)
-      .max(20)
-      .optional()
-      .nullable(),
-    linkedInUrl: urlSanitizer.optional().nullable(),
-    personalWebsiteUrl: urlSanitizer.optional().nullable(),
-  }),
-});
+  })
+  .refine((body) => Object.keys(body).length > 0, {
+    message: "At least one profile field must be provided.",
+  });
 
 export type UpdateTeacherPayload = z.infer<
   typeof updateTeacherProfileSchema
 >["body"];
+
+export type AdminUpdateTeacherProfilePayload = z.infer<
+  typeof adminTeacherProfileUpdateBodySchema
+>;

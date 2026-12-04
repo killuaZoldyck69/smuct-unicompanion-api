@@ -1,11 +1,12 @@
+import { Prisma } from "../../../generated/prisma/client";
 import { prisma } from "../../lib/prisma";
 
-export const findUsersWithProfiles = async (
-  where: Record<string, any>,
+export const findUsersWithProfiles = (
+  where: Prisma.UserWhereInput,
   skip: number,
   take: number,
 ) => {
-  return await prisma.user.findMany({
+  return prisma.user.findMany({
     where,
     skip,
     take,
@@ -56,64 +57,78 @@ export const findUsersWithProfiles = async (
         },
       },
     },
-    orderBy: {
-      createdAt: "desc",
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+  });
+};
+
+export const countUsers = (where: Prisma.UserWhereInput) => {
+  return prisma.user.count({ where });
+};
+
+export const findUserById = (id: string) => {
+  return prisma.user.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      role: true,
+      image: true,
+      isRestricted: true,
     },
   });
 };
 
-export const countUsers = async (where: Record<string, any>) => {
-  return await prisma.user.count({ where });
-};
-
-export const findUserById = async (id: string) => {
-  return await prisma.user.findUnique({
+export const findUserWithStudentProfile = (id: string) => {
+  return prisma.user.findUnique({
     where: { id },
+    select: {
+      id: true,
+      role: true,
+      studentProfile: {
+        select: {
+          id: true,
+        },
+      },
+    },
   });
 };
 
-export const findUserWithStudentProfile = async (id: string) => {
-  return await prisma.user.findUnique({
+export const findUserWithTeacherProfile = (id: string) => {
+  return prisma.user.findUnique({
     where: { id },
-    include: { studentProfile: true },
+    select: {
+      id: true,
+      role: true,
+      teacherProfile: {
+        select: {
+          id: true,
+        },
+      },
+    },
   });
 };
 
-export const findUserWithTeacherProfile = async (id: string) => {
-  return await prisma.user.findUnique({
-    where: { id },
-    include: { teacherProfile: true },
-  });
-};
-
-export const deleteUserById = async (id: string) => {
-  return await prisma.user.delete({
-    where: { id },
-  });
-};
-
-export const updateStudentProfileByUserId = async (
+export const updateStudentProfileByUserId = (
   userId: string,
-  data: Record<string, any>,
+  data: Prisma.StudentProfileUpdateInput,
 ) => {
-  return await prisma.studentProfile.update({
+  return prisma.studentProfile.update({
     where: { userId },
     data,
   });
 };
 
-export const updateTeacherProfileByUserId = async (
+export const updateTeacherProfileByUserId = (
   userId: string,
-  data: Record<string, any>,
+  data: Prisma.TeacherProfileUpdateInput,
 ) => {
-  return await prisma.teacherProfile.update({
+  return prisma.teacherProfile.update({
     where: { userId },
     data,
   });
 };
 
-export const updateUserImageById = async (id: string, image: string) => {
-  return await prisma.user.update({
+export const updateUserImageById = (id: string, image: string) => {
+  return prisma.user.update({
     where: { id },
     data: { image },
     select: {
@@ -186,23 +201,43 @@ export const updateGoogleDriveConnectionStatus = async (
   };
 };
 
-export const setUserRestrictedById = async (id: string, isRestricted: boolean) => {
-  return await prisma.user.update({
-    where: { id },
-    data: { isRestricted },
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      role: true,
-      isRestricted: true,
-    },
-  });
-};
+export const setUserRestrictedWithSessionRevocation = (
+  id: string,
+  isRestricted: boolean,
+) => {
+  return prisma.$transaction(async (tx) => {
+    const target = await tx.user.findUnique({
+      where: { id },
+      select: { id: true, role: true },
+    });
 
-export const revokeAllUserSessions = async (userId: string) => {
-  return await prisma.session.deleteMany({
-    where: { userId },
+    if (!target) {
+      return { status: "NOT_FOUND" as const };
+    }
+
+    if (target.role === "ADMIN") {
+      return { status: "ADMIN_FORBIDDEN" as const };
+    }
+
+    const updatedUser = await tx.user.update({
+      where: { id },
+      data: { isRestricted },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        isRestricted: true,
+      },
+    });
+
+    if (isRestricted) {
+      await tx.session.deleteMany({
+        where: { userId: id },
+      });
+    }
+
+    return { status: "UPDATED" as const, user: updatedUser };
   });
 };
 
@@ -264,13 +299,16 @@ export const executeSelfAccountDeletionTx = async (
         : 0;
 
     assertAllowed({ user, otherActiveAdminCount });
+    if (!user) {
+      throw new Error("Account missing after validation.");
+    }
 
     const guards = buildGuards({
-      email: user!.email,
-      role: user!.role,
-      isRestricted: user!.isRestricted,
-      image: user!.image,
-      studentId: user!.studentProfile?.studentId ?? null,
+      email: user.email,
+      role: user.role,
+      isRestricted: user.isRestricted,
+      image: user.image,
+      studentId: user.studentProfile?.studentId ?? null,
     });
 
     let maxPermanent = false;
@@ -304,8 +342,8 @@ export const executeSelfAccountDeletionTx = async (
 
     return {
       deletedUserId: userId,
-      previousImage: user!.image,
-      previousDriveRefreshTokenEnc: user!.googleDriveRefreshTokenEnc,
+      previousImage: user.image,
+      previousDriveRefreshTokenEnc: user.googleDriveRefreshTokenEnc,
       isPermanentlyBlocked: maxPermanent,
     };
   });
