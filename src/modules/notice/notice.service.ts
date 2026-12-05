@@ -1,123 +1,220 @@
 import { AppError } from "../../utils/AppError";
+import { appCache } from "../../lib/cache";
+import { createNotificationsForAllUsers } from "../notification/notification.service";
 import * as noticeRepository from "./notice.repository";
 import {
   CreateNoticePayload,
   UpdateNoticePayload,
   GetNoticesQuery,
 } from "./notice.schema";
-import { noticeCache } from "./notice.cache";
-import { prisma } from "../../lib/prisma";
-import { createNotifications, createNotificationsForAllUsers } from "../notification/notification.service";
+import {
+  NOTICE_CACHE_INVALIDATION_PATTERN,
+  NOTICE_LIMITS,
+  deduplicateCopyTo,
+  normalizeNoticePagination,
+  noticeDetailCacheKey,
+  resolveNoticeListCacheKey,
+  sanitizeNoticePlainTextField,
+  validateAndSanitizeNoticeBody,
+} from "./notice.domain";
+
+export const invalidateNoticeCaches = (): void => {
+  appCache.delPattern(NOTICE_CACHE_INVALIDATION_PATTERN);
+  appCache.del("admin:dashboard-stats");
+};
+
+function sanitizeRequiredPlainField(
+  value: string,
+  fieldLabel: string,
+  maxLength: number,
+): string {
+  const clean = sanitizeNoticePlainTextField(value);
+  if (!clean) {
+    throw new AppError(`${fieldLabel} cannot be empty.`, 400);
+  }
+  if (clean.length > maxLength) {
+    throw new AppError(
+      `${fieldLabel} cannot exceed ${maxLength} characters.`,
+      400,
+    );
+  }
+  return clean;
+}
+
+function sanitizeCopyToList(items: string[]): string[] {
+  const cleanItems = deduplicateCopyTo(items);
+  if (cleanItems.length > NOTICE_LIMITS.copyToMaxItems) {
+    throw new AppError(
+      `Cannot specify more than ${NOTICE_LIMITS.copyToMaxItems} recipients.`,
+      400,
+    );
+  }
+  for (const item of cleanItems) {
+    if (item.length > NOTICE_LIMITS.copyToItemMax) {
+      throw new AppError(
+        `Each recipient cannot exceed ${NOTICE_LIMITS.copyToItemMax} characters.`,
+        400,
+      );
+    }
+  }
+  return cleanItems;
+}
+
+export function sanitizeCreateNoticePayload(
+  data: CreateNoticePayload,
+): CreateNoticePayload {
+  const bodyResult = validateAndSanitizeNoticeBody(data.body);
+  if (bodyResult.error || !bodyResult.cleanHtml) {
+    throw new AppError(bodyResult.error || "Notice body is invalid.", 400);
+  }
+
+  return {
+    referenceNo: sanitizeRequiredPlainField(
+      data.referenceNo,
+      "Reference number",
+      NOTICE_LIMITS.referenceNoMax,
+    ),
+    title: sanitizeRequiredPlainField(
+      data.title,
+      "Title",
+      NOTICE_LIMITS.titleMax,
+    ),
+    category: data.category,
+    body: bodyResult.cleanHtml,
+    issuerName: sanitizeRequiredPlainField(
+      data.issuerName,
+      "Issuer name",
+      NOTICE_LIMITS.issuerNameMax,
+    ),
+    issuerDesignation: sanitizeRequiredPlainField(
+      data.issuerDesignation,
+      "Issuer designation",
+      NOTICE_LIMITS.issuerDesignationMax,
+    ),
+    copyTo: sanitizeCopyToList(data.copyTo ?? []),
+    ...(data.idempotencyKey ? { idempotencyKey: data.idempotencyKey } : {}),
+  };
+}
+
+export function sanitizeUpdateNoticePayload(
+  data: UpdateNoticePayload,
+): UpdateNoticePayload {
+  const sanitized: UpdateNoticePayload = {};
+
+  if (data.referenceNo !== undefined) {
+    sanitized.referenceNo = sanitizeRequiredPlainField(
+      data.referenceNo,
+      "Reference number",
+      NOTICE_LIMITS.referenceNoMax,
+    );
+  }
+  if (data.title !== undefined) {
+    sanitized.title = sanitizeRequiredPlainField(
+      data.title,
+      "Title",
+      NOTICE_LIMITS.titleMax,
+    );
+  }
+  if (data.category !== undefined) {
+    sanitized.category = data.category;
+  }
+  if (data.body !== undefined) {
+    const bodyResult = validateAndSanitizeNoticeBody(data.body);
+    if (bodyResult.error || !bodyResult.cleanHtml) {
+      throw new AppError(bodyResult.error || "Notice body is invalid.", 400);
+    }
+    sanitized.body = bodyResult.cleanHtml;
+  }
+  if (data.issuerName !== undefined) {
+    sanitized.issuerName = sanitizeRequiredPlainField(
+      data.issuerName,
+      "Issuer name",
+      NOTICE_LIMITS.issuerNameMax,
+    );
+  }
+  if (data.issuerDesignation !== undefined) {
+    sanitized.issuerDesignation = sanitizeRequiredPlainField(
+      data.issuerDesignation,
+      "Issuer designation",
+      NOTICE_LIMITS.issuerDesignationMax,
+    );
+  }
+  if (data.copyTo !== undefined) {
+    sanitized.copyTo = sanitizeCopyToList(data.copyTo);
+  }
+
+  return sanitized;
+}
 
 export const createNoticeService = async (
   data: CreateNoticePayload,
   creatorId?: string,
 ) => {
-  const newNotice = await noticeRepository.createNotice(data);
-  try {
-    const recipients = await prisma.user.findMany({
-      where: creatorId ? { id: { not: creatorId } } : undefined,
-      select: { id: true },
-    });
-    await createNotifications(
-      recipients.map((user) => user.id),
-      {
-        type: "NOTICE",
-        title: "New campus notice",
-        body: newNotice.title,
-        route: `/(tabs)/notices?noticeId=${newNotice.id}`,
-        dedupeKey: `notice:${newNotice.id}`,
-      },
-    );
-  } catch (error) {
-    console.error("Failed to find notice notification recipients:", error);
+  const sanitized = sanitizeCreateNoticePayload(data);
+  const { notice: newNotice, isReplay } =
+    await noticeRepository.createNotice(sanitized);
+
+  if (isReplay) {
+    return newNotice;
   }
-  noticeCache.invalidateAll();
+
+  invalidateNoticeCaches();
+
+  void createNotificationsForAllUsers(
+    {
+      type: "NOTICE",
+      title: "New campus notice",
+      body: newNotice.title,
+      route: `/(tabs)/notices?noticeId=${newNotice.id}`,
+      dedupeKey: `notice:${newNotice.id}`,
+    },
+    creatorId ? [creatorId] : [],
+  );
+
   return newNotice;
 };
 
-export const getAllNoticesService = async (query?: GetNoticesQuery) => {
-  const page = query?.page || 1;
-  const limit = query?.limit || 20;
-  const search = query?.search?.trim() || "";
-  const category = query?.category?.trim() || "";
-  const sortBy = query?.sortBy || "createdAt";
-  const sortOrder = query?.sortOrder || "desc";
+export const getAllNoticesService = (query?: GetNoticesQuery) => {
+  const normalized = normalizeNoticePagination(query);
+  const cacheKey = resolveNoticeListCacheKey(normalized);
 
-  const cacheKey = `notices:${category}:${search}:${page}:${limit}:${sortBy}:${sortOrder}`;
-  const cached = noticeCache.get<any>(cacheKey);
-  if (cached) {
-    return cached;
+  if (!cacheKey) {
+    return noticeRepository.findPaginatedNotices(normalized);
   }
 
-  const result = await noticeRepository.findPaginatedNotices({
-    page,
-    limit,
-    search,
-    category,
-    sortBy,
-    sortOrder,
-  });
-
-  // Cache for 60 seconds (high read throughput)
-  noticeCache.set(cacheKey, result, 60);
-  return result;
+  return appCache.getOrSet(
+    cacheKey,
+    () => noticeRepository.findPaginatedNotices(normalized),
+    NOTICE_LIMITS.cacheTtlSeconds,
+  );
 };
 
-export const getNoticeByIdService = async (id: string) => {
-  const cacheKey = `notice:${id}`;
-  const cached = noticeCache.get<any>(cacheKey);
-  if (cached) {
-    return cached;
-  }
-
-  const notice = await noticeRepository.findNoticeById(id);
-
-  if (!notice) {
-    throw new AppError("Notice not found.", 404);
-  }
-
-  noticeCache.set(cacheKey, notice, 60);
-  return notice;
+export const getNoticeByIdService = (id: string) => {
+  return appCache.getOrSet(
+    noticeDetailCacheKey(id),
+    async () => {
+      const notice = await noticeRepository.findNoticeById(id);
+      if (!notice) {
+        throw new AppError("Notice not found.", 404);
+      }
+      return notice;
+    },
+    NOTICE_LIMITS.cacheTtlSeconds,
+  );
 };
 
 export const updateNoticeService = async (
   id: string,
   data: UpdateNoticePayload,
 ) => {
-  const existingNotice = await noticeRepository.findNoticeById(id);
-
-  if (!existingNotice) {
-    throw new AppError("Notice not found.", 404);
-  }
-
-  const updatedNotice = await noticeRepository.updateNoticeById(id, data);
-  await createNotificationsForAllUsers({
-    type: "NOTICE_UPDATED",
-    title: "Campus notice updated",
-    body: updatedNotice.title,
-    route: `/(tabs)/notices?noticeId=${updatedNotice.id}`,
-    dedupeKey: `notice:${updatedNotice.id}:updated:${updatedNotice.updatedAt.toISOString()}`,
-  });
-  noticeCache.invalidateAll();
+  const sanitized = sanitizeUpdateNoticePayload(data);
+  const updatedNotice = await noticeRepository.updateNoticeById(id, sanitized);
+  invalidateNoticeCaches();
   return updatedNotice;
 };
 
 export const deleteNoticeService = async (id: string) => {
-  const existingNotice = await noticeRepository.findNoticeById(id);
-
-  if (!existingNotice) {
-    throw new AppError("Notice not found.", 404);
-  }
-
-  const result = await noticeRepository.deleteNoticeById(id);
-  await createNotificationsForAllUsers({
-    type: "NOTICE_REMOVED",
-    title: "Campus notice removed",
-    body: existingNotice.title,
-    route: "/(tabs)/notices",
-    dedupeKey: `notice:${id}:removed`,
-  });
-  noticeCache.invalidateAll();
-  return result;
+  const deletedNotice = await noticeRepository.deleteNoticeById(id);
+  invalidateNoticeCaches();
+  return deletedNotice;
 };

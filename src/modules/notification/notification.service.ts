@@ -168,7 +168,11 @@ export const createNotificationsForAllUsers = async (
 
     while (true) {
       const recipients = await prisma.user.findMany({
-        where: excludedUserIds.length ? { id: { notIn: excludedUserIds } } : undefined,
+        where: {
+          isRestricted: false,
+          emailVerified: true,
+          ...(excludedUserIds.length ? { id: { notIn: excludedUserIds } } : {}),
+        },
         select: { id: true },
         orderBy: { id: "asc" },
         take: ALL_USERS_BATCH_SIZE,

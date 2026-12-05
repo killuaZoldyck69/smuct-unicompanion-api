@@ -2,9 +2,15 @@ import {
   createNoticeSchema,
   updateNoticeSchema,
   getNoticesQuerySchema,
-  noticeIdParamSchema,
 } from "../notice.schema";
-import { NoticeMemoryCache } from "../notice.cache";
+import {
+  resolveNoticeListCacheKey,
+  sanitizeNoticeBodyHtml,
+  normalizeNoticePagination,
+} from "../notice.domain";
+import { appCache } from "../../../lib/cache";
+
+const VALID_NOTICE_ID = "11111111-1111-4111-8111-111111111111";
 
 function assert(condition: boolean, message: string) {
   if (!condition) {
@@ -12,7 +18,7 @@ function assert(condition: boolean, message: string) {
   }
 }
 
-function assertEquals(actual: any, expected: any, message: string) {
+function assertEquals(actual: unknown, expected: unknown, message: string) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
     throw new Error(
       `Assertion Failed: ${message}\nExpected: ${JSON.stringify(expected)}\nActual: ${JSON.stringify(actual)}`,
@@ -227,6 +233,7 @@ export function runNoticeUnitTests() {
   // 8. Update Notice: Valid partial updates including category
   console.log("  [8/16] Testing Update Notice Schema with partial updates including category...");
   const validPartialTitle = {
+    params: { id: VALID_NOTICE_ID },
     body: {
       title: "Updated Notice Title",
     },
@@ -249,6 +256,7 @@ export function runNoticeUnitTests() {
     "  [9/16] Testing Update Notice Schema with category update...",
   );
   const categoryUpdate = {
+    params: { id: VALID_NOTICE_ID },
     body: {
       category: "HOLIDAY",
     },
@@ -263,21 +271,32 @@ export function runNoticeUnitTests() {
     );
   }
 
-  // 10. Update Notice: Partial update with body and referenceNo null
+  // 10. Update Notice: Partial update with body and copyTo (referenceNo null rejected)
   console.log(
-    "  [10/16] Testing Update Notice Schema with referenceNo nullable and updated body...",
+    "  [10/16] Testing Update Notice Schema rejects null referenceNo and accepts partial body + copyTo...",
   );
+  const nullRefUpdate = {
+    params: { id: VALID_NOTICE_ID },
+    body: {
+      referenceNo: null,
+    },
+  };
+  assert(
+    !updateNoticeSchema.safeParse(nullRefUpdate).success,
+    "Partial update with null referenceNo must fail",
+  );
+
   const validPartialBody = {
+    params: { id: VALID_NOTICE_ID },
     body: {
       body: "Updated body content text.",
-      referenceNo: null,
       copyTo: ["New Recipient 1"],
     },
   };
   const parsedPartialBody = updateNoticeSchema.safeParse(validPartialBody);
   assert(
     parsedPartialBody.success,
-    "Partial update with body and null referenceNo must succeed",
+    "Partial update with body and copyTo must succeed",
   );
 
   // 11. Update Notice: Rejection of empty title or empty body
@@ -285,6 +304,7 @@ export function runNoticeUnitTests() {
     "  [11/16] Testing Update Notice Schema rejection of empty title or empty body...",
   );
   const emptyTitleUpdate = {
+    params: { id: VALID_NOTICE_ID },
     body: {
       title: "   ",
     },
@@ -295,6 +315,7 @@ export function runNoticeUnitTests() {
   );
 
   const emptyBodyUpdate = {
+    params: { id: VALID_NOTICE_ID },
     body: {
       body: "   ",
     },
@@ -309,6 +330,7 @@ export function runNoticeUnitTests() {
     "  [12/16] Testing Update Notice Schema rejects invalid category...",
   );
   const invalidCategoryUpdate = {
+    params: { id: VALID_NOTICE_ID },
     body: {
       category: "SPORTS",
     },
@@ -318,16 +340,21 @@ export function runNoticeUnitTests() {
     "Invalid category 'SPORTS' in update must fail",
   );
 
-  // 13. Update Notice: Empty object update
+  // 13. Update Notice: Empty object update & missing params rejected
   console.log(
-    "  [13/16] Testing Update Notice Schema with empty payload (no changes)...",
+    "  [13/16] Testing Update Notice Schema rejects empty payload and missing params...",
   );
   const emptyUpdate = {
+    params: { id: VALID_NOTICE_ID },
     body: {},
   };
   assert(
-    updateNoticeSchema.safeParse(emptyUpdate).success,
-    "Empty update payload must be valid",
+    !updateNoticeSchema.safeParse(emptyUpdate).success,
+    "Empty update payload must be rejected",
+  );
+  assert(
+    !updateNoticeSchema.safeParse({ body: { title: "No params" } }).success,
+    "Missing params.id must be rejected",
   );
 
   // 14. Query Schema: Default parameters
@@ -352,9 +379,9 @@ export function runNoticeUnitTests() {
     );
   }
 
-  // 15. Query Schema: Custom pagination, search, and category filter
+  // 15. Query Schema: Custom pagination, search, category filter & limit > 50 rejection
   console.log(
-    "  [15/16] Testing Notice Query Schema custom pagination, search, and category...",
+    "  [15/16] Testing Notice Query Schema custom pagination, search, category, and limit cap...",
   );
   const customQuery = {
     query: {
@@ -380,19 +407,31 @@ export function runNoticeUnitTests() {
     assertEquals(parsedCustomQuery.data.query.sortBy, "title", "SortBy title preserved");
     assertEquals(parsedCustomQuery.data.query.sortOrder, "asc", "SortOrder asc preserved");
   }
-
-  // 16. Notice In-Memory Cache Store and Invalidation
-  console.log("  [16/16] Testing Notice In-Memory Cache Store and Invalidation...");
-  const cache = new NoticeMemoryCache(10, 1); // 10 entries max, 1 second TTL
-  cache.set("notices:ACADEMIC:search:1:20", [{ id: "n1", title: "Academic Notice" }]);
-  assertEquals(
-    cache.get<any[]>("notices:ACADEMIC:search:1:20")?.length,
-    1,
-    "Cache item must be retrievable",
+  assert(
+    !getNoticesQuerySchema.safeParse({ query: { limit: "51" } }).success,
+    "Limit > 50 must be rejected",
   );
 
-  cache.invalidateAll();
-  assertEquals(cache.get("notices:ACADEMIC:search:1:20"), null, "Cache must be cleared on invalidateAll");
+  // 16. Notice Cache Key, Sanitization & Shared appCache Invalidation
+  console.log("  [16/16] Testing Notice Cache Keys, HTML Sanitization, and appCache Invalidation...");
+  const cacheKey = resolveNoticeListCacheKey(
+    normalizeNoticePagination({ page: 1, limit: 20, category: "ACADEMIC" }),
+  );
+  assert(Boolean(cacheKey), "Non-search shallow page must produce a cache key");
+  if (cacheKey) {
+    appCache.set(cacheKey, [{ id: "n1", title: "Academic Notice" }], 60);
+    assertEquals(
+      appCache.get<Array<{ id: string }>>(cacheKey)?.length,
+      1,
+      "Cache item must be retrievable from appCache",
+    );
+    appCache.delPattern(/^notices?:(list|detail):/);
+    assertEquals(appCache.get(cacheKey), undefined, "Cache must be cleared on pattern invalidation");
+  }
+  assert(
+    !sanitizeNoticeBodyHtml("<p>Hello</p><script>alert(1)</script>").includes("<script"),
+    "Sanitizer must strip script tags",
+  );
 
   console.log("\n✅ All 16 Campus Notice Unit Tests Passed Successfully!\n");
 }

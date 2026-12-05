@@ -11,6 +11,7 @@ model Notice {
   issuerName        String
   issuerDesignation String
   copyTo            String[]
+  idempotencyKey    String?  @unique
 
   issueDate DateTime @default(now())
   createdAt DateTime @default(now())
@@ -19,6 +20,8 @@ model Notice {
   @@index([createdAt])
   @@index([issueDate])
   @@index([category])
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
+  @@index([category, createdAt(sort: Desc), id(sort: Desc)])
 }
 
 model CampusEvent {

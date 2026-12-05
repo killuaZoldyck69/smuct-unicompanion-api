@@ -1,9 +1,18 @@
 import { Request, Response } from "express";
+import { AppError } from "../../utils/AppError";
 import { catchAsync } from "../../utils/catchAsync";
 import * as noticeService from "./notice.service";
+import { GetNoticesQuery } from "./notice.schema";
 
 export const createNotice = catchAsync(async (req: Request, res: Response) => {
-  const newNotice = await noticeService.createNoticeService(req.body, req.user.id);
+  if (!req.user?.id) {
+    throw new AppError("Unauthorized.", 401);
+  }
+
+  const newNotice = await noticeService.createNoticeService(
+    req.body,
+    req.user.id,
+  );
 
   res.status(201).json({
     success: true,
@@ -13,9 +22,10 @@ export const createNotice = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const getNotices = catchAsync(async (req: Request, res: Response) => {
-  const query = req.query as any;
+  const query = req.query as unknown as GetNoticesQuery;
   const result = await noticeService.getAllNoticesService(query);
 
+  res.setHeader("Cache-Control", "private, no-cache");
   res.status(200).json({
     success: true,
     message: "Notices retrieved successfully.",
@@ -25,9 +35,10 @@ export const getNotices = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const getNoticeById = catchAsync(async (req: Request, res: Response) => {
-  const id = req.params.id as string; // Assert as string to avoid TS array errors
+  const id = req.params.id as string;
   const notice = await noticeService.getNoticeByIdService(id);
 
+  res.setHeader("Cache-Control", "private, no-cache");
   res.status(200).json({
     success: true,
     message: "Notice retrieved successfully.",
@@ -47,7 +58,7 @@ export const updateNotice = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const deleteNotice = catchAsync(async (req: Request, res: Response) => {
-  const id = req.params.id as string; // Assert as string to avoid TS array errors
+  const id = req.params.id as string;
 
   await noticeService.deleteNoticeService(id);
 
