@@ -1,126 +1,209 @@
+import { Prisma } from "../../../generated/prisma/client";
 import { prisma } from "../../lib/prisma";
+import { AppError } from "../../utils/AppError";
+import {
+  EVENT_LIMITS,
+  NormalizedEventsQuery,
+  getEventDhakaDayBounds,
+} from "./event.domain";
 import { CreateEventPayload, UpdateEventPayload } from "./event.schema";
 
-export const createCampusEvent = async (data: CreateEventPayload) => {
-  return await prisma.campusEvent.create({
-    data: {
-      title: data.title,
-      category: data.category,
-      description: data.description,
-      location: data.location,
-      organizer: data.organizer,
-      eventDate: data.eventDate,
+export const eventPublicSelect = {
+  id: true,
+  title: true,
+  category: true,
+  description: true,
+  location: true,
+  organizer: true,
+  eventDate: true,
+  createdAt: true,
+  updatedAt: true,
+} satisfies Prisma.CampusEventSelect;
+
+export const eventWithCountSelect = {
+  ...eventPublicSelect,
+  _count: {
+    select: {
+      interested: true,
     },
-  });
+  },
+} satisfies Prisma.CampusEventSelect;
+
+type EventWithCountRow = Prisma.CampusEventGetPayload<{
+  select: typeof eventWithCountSelect;
+}>;
+
+export type CampusEventBaseDto = Prisma.CampusEventGetPayload<{
+  select: typeof eventPublicSelect;
+}> & {
+  interestedCount: number;
 };
 
-export interface FindEventsParams {
-  page?: number;
-  limit?: number;
-  tab?: "all" | "upcoming" | "today" | "past";
-  category?: string;
-  search?: string;
-  sortBy?: "eventDate" | "createdAt" | "title";
-  sortOrder?: "asc" | "desc";
-  currentUserId?: string;
+export type CampusEventDto = CampusEventBaseDto & {
+  isInterested: boolean;
+};
+
+export interface PaginatedEventsBaseResult {
+  items: CampusEventBaseDto[];
+  pagination: {
+    page: number;
+    limit: number;
+    totalCount: number;
+    totalPages: number;
+    hasNextPage: boolean;
+    hasPrevPage: boolean;
+    nextPage: number | null;
+  };
+  counts: {
+    upcoming: number;
+    today: number;
+    past: number;
+    all: number;
+  };
+  nextUpcomingEvent: CampusEventBaseDto | null;
 }
 
-export const findPaginatedCampusEvents = async (params: FindEventsParams) => {
-  const page = Math.max(1, Number(params.page) || 1);
-  const limit = Math.min(50, Math.max(1, Number(params.limit) || 10));
-  const skip = (page - 1) * limit;
-  const tab = params.tab || "upcoming";
-  const category = params.category?.trim();
-  const search = params.search?.trim();
-  const sortBy = params.sortBy || "eventDate";
-  const sortOrder = params.sortOrder || (tab === "past" ? "desc" : "asc");
-  const currentUserId = params.currentUserId;
+export interface PaginatedEventsResult
+  extends Omit<PaginatedEventsBaseResult, "items" | "nextUpcomingEvent"> {
+  items: CampusEventDto[];
+  nextUpcomingEvent: CampusEventDto | null;
+}
 
-  const now = new Date();
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+const mapEventNotFound = (error: unknown): never => {
+  if (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === "P2025"
+  ) {
+    throw new AppError("Campus event not found.", 404);
+  }
+  throw error;
+};
 
-  // Build date filter based on tab
-  let dateFilter: any = {};
-  if (tab === "upcoming") {
-    dateFilter = { eventDate: { gte: startOfToday } };
-  } else if (tab === "today") {
-    dateFilter = { eventDate: { gte: startOfToday, lte: endOfToday } };
-  } else if (tab === "past") {
-    dateFilter = { eventDate: { lt: startOfToday } };
+const toBaseDto = (ev: EventWithCountRow): CampusEventBaseDto => ({
+  id: ev.id,
+  title: ev.title,
+  category: ev.category,
+  description: ev.description,
+  location: ev.location,
+  organizer: ev.organizer,
+  eventDate: ev.eventDate,
+  createdAt: ev.createdAt,
+  updatedAt: ev.updatedAt,
+  interestedCount: ev._count.interested,
+});
+
+export const createCampusEvent = async (
+  data: CreateEventPayload,
+): Promise<{ event: CampusEventDto; isReplay: boolean }> => {
+  const createData: Prisma.CampusEventCreateInput = {
+    title: data.title,
+    category: data.category,
+    description: data.description ?? null,
+    location: data.location,
+    organizer: data.organizer ?? null,
+    eventDate: data.eventDate,
+    ...(data.idempotencyKey ? { idempotencyKey: data.idempotencyKey } : {}),
+  };
+
+  if (data.idempotencyKey) {
+    const existing = await prisma.campusEvent.findUnique({
+      where: { idempotencyKey: data.idempotencyKey },
+      select: eventWithCountSelect,
+    });
+    if (existing) {
+      return {
+        event: { ...toBaseDto(existing), isInterested: false },
+        isReplay: true,
+      };
+    }
   }
 
-  // Build category filter
-  let categoryFilter: any = {};
-  if (category && category.toLowerCase() !== "all") {
-    categoryFilter = { category: { equals: category, mode: "insensitive" } };
-  }
-
-  // Build search filter
-  let searchFilter: any = {};
-  if (search) {
-    searchFilter = {
-      OR: [
-        { title: { contains: search, mode: "insensitive" } },
-        { category: { contains: search, mode: "insensitive" } },
-        { location: { contains: search, mode: "insensitive" } },
-        { organizer: { contains: search, mode: "insensitive" } },
-        { description: { contains: search, mode: "insensitive" } },
-      ],
+  try {
+    const created = await prisma.campusEvent.create({
+      data: createData,
+      select: eventWithCountSelect,
+    });
+    return {
+      event: { ...toBaseDto(created), isInterested: false },
+      isReplay: false,
     };
+  } catch (error) {
+    if (
+      data.idempotencyKey &&
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      const replayed = await prisma.campusEvent.findUnique({
+        where: { idempotencyKey: data.idempotencyKey },
+        select: eventWithCountSelect,
+      });
+      if (replayed) {
+        return {
+          event: { ...toBaseDto(replayed), isInterested: false },
+          isReplay: true,
+        };
+      }
+    }
+    throw error;
   }
+};
 
-  const whereClause: any = {
+export const findPaginatedCampusEventsShared = async (
+  query: NormalizedEventsQuery,
+  now: Date = new Date(),
+): Promise<PaginatedEventsBaseResult> => {
+  const { page, limit, tab, category, search, sortBy, sortOrder } = query;
+  const skip = (page - 1) * limit;
+  const { startOfToday, endOfToday } = getEventDhakaDayBounds(now);
+
+  const dateFilter: Prisma.CampusEventWhereInput =
+    tab === "upcoming"
+      ? { eventDate: { gte: startOfToday } }
+      : tab === "today"
+        ? { eventDate: { gte: startOfToday, lte: endOfToday } }
+        : tab === "past"
+          ? { eventDate: { lt: startOfToday } }
+          : {};
+
+  const categoryFilter: Prisma.CampusEventWhereInput = category
+    ? { category }
+    : {};
+
+  const searchFilter: Prisma.CampusEventWhereInput = search
+    ? {
+        OR: [
+          { title: { contains: search, mode: "insensitive" } },
+          { category: { contains: search, mode: "insensitive" } },
+          { location: { contains: search, mode: "insensitive" } },
+          { organizer: { contains: search, mode: "insensitive" } },
+          { description: { contains: search, mode: "insensitive" } },
+        ],
+      }
+    : {};
+
+  const whereClause: Prisma.CampusEventWhereInput = {
     ...dateFilter,
     ...categoryFilter,
     ...searchFilter,
   };
 
-  const includeClause = {
-    _count: {
-      select: {
-        interested: true,
-      },
-    },
-    ...(currentUserId
-      ? {
-          interested: {
-            where: { userId: currentUserId },
-            select: { id: true },
-          },
-        }
-      : {}),
-  };
+  const orderBy: Prisma.CampusEventOrderByWithRelationInput[] = [
+    { [sortBy]: sortOrder },
+    { id: sortOrder },
+  ];
 
-  // Optimization: For infinite scroll (page > 1), run a single indexed query with lookahead (limit + 1)
-  // to avoid running 7 redundant queries on every single scroll page!
   if (page > 1) {
     const rawEvents = await prisma.campusEvent.findMany({
       where: whereClause,
-      orderBy: {
-        [sortBy]: sortOrder,
-      },
+      orderBy,
       skip,
       take: limit + 1,
-      include: includeClause,
+      select: eventWithCountSelect,
     });
 
     const hasNextPage = rawEvents.length > limit;
     const paginatedEvents = hasNextPage ? rawEvents.slice(0, limit) : rawEvents;
-
-    const items = paginatedEvents.map((ev) => ({
-      id: ev.id,
-      title: ev.title,
-      category: ev.category,
-      description: ev.description,
-      location: ev.location,
-      organizer: ev.organizer,
-      eventDate: ev.eventDate,
-      createdAt: ev.createdAt,
-      updatedAt: ev.updatedAt,
-      interestedCount: ev._count?.interested || 0,
-      isInterested: currentUserId ? (ev as any).interested?.length > 0 : false,
-    }));
+    const items = paginatedEvents.map(toBaseDto);
 
     return {
       items,
@@ -143,107 +226,62 @@ export const findPaginatedCampusEvents = async (params: FindEventsParams) => {
     };
   }
 
-  // Page 1: Run query with tab counts and hero event
-  const [rawEvents, totalFiltered, countsUpcoming, countsToday, countsPast, countsAll, nextEventRaw] =
-    await prisma.$transaction([
-      // 1. Paginated Items (with 1 item lookahead)
+  const sharedFilter: Prisma.CampusEventWhereInput = {
+    ...categoryFilter,
+    ...searchFilter,
+  };
+
+  const [rawEvents, countsUpcoming, countsToday, countsPast, nextEventRaw] =
+    await Promise.all([
       prisma.campusEvent.findMany({
         where: whereClause,
-        orderBy: {
-          [sortBy]: sortOrder,
-        },
+        orderBy,
         skip: 0,
         take: limit + 1,
-        include: includeClause,
+        select: eventWithCountSelect,
       }),
-
-      // 2. Total count for this query
-      prisma.campusEvent.count({
-        where: whereClause,
-      }),
-
-      // 3. Tab Counts: Upcoming
       prisma.campusEvent.count({
         where: {
           eventDate: { gte: startOfToday },
-          ...categoryFilter,
-          ...(search ? searchFilter : {}),
+          ...sharedFilter,
         },
       }),
-
-      // 4. Tab Counts: Today
       prisma.campusEvent.count({
         where: {
           eventDate: { gte: startOfToday, lte: endOfToday },
-          ...categoryFilter,
-          ...(search ? searchFilter : {}),
+          ...sharedFilter,
         },
       }),
-
-      // 5. Tab Counts: Past
       prisma.campusEvent.count({
         where: {
           eventDate: { lt: startOfToday },
-          ...categoryFilter,
-          ...(search ? searchFilter : {}),
+          ...sharedFilter,
         },
       }),
-
-      // 6. Tab Counts: All
-      prisma.campusEvent.count({
-        where: {
-          ...categoryFilter,
-          ...(search ? searchFilter : {}),
-        },
-      }),
-
-      // 7. Next Upcoming Event (for Hero Card)
       prisma.campusEvent.findFirst({
         where: {
           eventDate: { gte: now },
         },
-        orderBy: {
-          eventDate: "asc",
-        },
-        include: includeClause,
+        orderBy: [{ eventDate: "asc" }, { id: "asc" }],
+        select: eventWithCountSelect,
       }),
     ]);
 
   const hasNextPage = rawEvents.length > limit;
   const paginatedEvents = hasNextPage ? rawEvents.slice(0, limit) : rawEvents;
+  const items = paginatedEvents.map(toBaseDto);
 
-  const items = paginatedEvents.map((ev) => ({
-    id: ev.id,
-    title: ev.title,
-    category: ev.category,
-    description: ev.description,
-    location: ev.location,
-    organizer: ev.organizer,
-    eventDate: ev.eventDate,
-    createdAt: ev.createdAt,
-    updatedAt: ev.updatedAt,
-    interestedCount: ev._count?.interested || 0,
-    isInterested: currentUserId ? (ev as any).interested?.length > 0 : false,
-  }));
+  const countsAll = countsUpcoming + countsPast;
+  const totalFiltered =
+    tab === "upcoming"
+      ? countsUpcoming
+      : tab === "today"
+        ? countsToday
+        : tab === "past"
+          ? countsPast
+          : countsAll;
 
   const totalPages = Math.ceil(totalFiltered / limit) || 1;
-  const hasPrevPage = page > 1;
-
-  const nextUpcomingEvent = nextEventRaw
-    ? {
-        id: nextEventRaw.id,
-        title: nextEventRaw.title,
-        category: nextEventRaw.category,
-        description: nextEventRaw.description,
-        location: nextEventRaw.location,
-        organizer: nextEventRaw.organizer,
-        eventDate: nextEventRaw.eventDate,
-        createdAt: nextEventRaw.createdAt,
-        updatedAt: nextEventRaw.updatedAt,
-        interestedCount: nextEventRaw._count?.interested || 0,
-        isInterested: currentUserId ? (nextEventRaw as any).interested?.length > 0 : false,
-      }
-    : null;
 
   return {
     items,
@@ -253,8 +291,8 @@ export const findPaginatedCampusEvents = async (params: FindEventsParams) => {
       totalCount: totalFiltered,
       totalPages,
       hasNextPage,
-      hasPrevPage,
-      nextPage: hasNextPage ? page + 1 : null,
+      hasPrevPage: false,
+      nextPage: hasNextPage ? 2 : null,
     },
     counts: {
       upcoming: countsUpcoming,
@@ -262,178 +300,157 @@ export const findPaginatedCampusEvents = async (params: FindEventsParams) => {
       past: countsPast,
       all: countsAll,
     },
-    nextUpcomingEvent,
+    nextUpcomingEvent: nextEventRaw ? toBaseDto(nextEventRaw) : null,
   };
 };
 
-export const findAllCampusEvents = async (take = 100, currentUserId?: string) => {
-  const events = await prisma.campusEvent.findMany({
-    orderBy: {
-      eventDate: "asc",
-    },
-    include: {
-      _count: {
-        select: {
-          interested: true,
-        },
-      },
-      ...(currentUserId
-        ? {
-            interested: {
-              where: { userId: currentUserId },
-              select: { id: true },
-            },
-          }
-        : {}),
-    },
-    take,
-  });
-
-  return events.map((ev) => ({
-    id: ev.id,
-    title: ev.title,
-    category: ev.category,
-    description: ev.description,
-    location: ev.location,
-    organizer: ev.organizer,
-    eventDate: ev.eventDate,
-    createdAt: ev.createdAt,
-    updatedAt: ev.updatedAt,
-    interestedCount: ev._count?.interested || 0,
-    isInterested: currentUserId ? (ev as any).interested?.length > 0 : false,
-  }));
-};
-
-export const findCampusEventById = async (id: string, currentUserId?: string) => {
+export const findCampusEventByIdShared = async (
+  id: string,
+): Promise<CampusEventBaseDto | null> => {
   const ev = await prisma.campusEvent.findUnique({
     where: { id },
-    include: {
-      _count: {
-        select: {
-          interested: true,
-        },
-      },
-      ...(currentUserId
-        ? {
-            interested: {
-              where: { userId: currentUserId },
-              select: { id: true },
-            },
-          }
-        : {}),
-    },
+    select: eventWithCountSelect,
   });
 
-  if (!ev) return null;
-
-  return {
-    id: ev.id,
-    title: ev.title,
-    category: ev.category,
-    description: ev.description,
-    location: ev.location,
-    organizer: ev.organizer,
-    eventDate: ev.eventDate,
-    createdAt: ev.createdAt,
-    updatedAt: ev.updatedAt,
-    interestedCount: ev._count?.interested || 0,
-    isInterested: currentUserId ? (ev as any).interested?.length > 0 : false,
-  };
+  return ev ? toBaseDto(ev) : null;
 };
 
-export const findInterestedUserIds = async (eventId: string) => {
-  const interested = await prisma.eventInterested.findMany({
-    where: { eventId },
-    select: { userId: true },
+export const findEventMetadataById = (id: string) => {
+  return prisma.campusEvent.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      title: true,
+      location: true,
+      eventDate: true,
+    },
   });
+};
+
+export const findEventSummaryForToggle = (id: string) => {
+  return prisma.campusEvent.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      eventDate: true,
+    },
+  });
+};
+
+export const findUserInterestedEventIds = async (
+  userId: string,
+  eventIds: string[],
+): Promise<Set<string>> => {
+  if (!userId || eventIds.length === 0) {
+    return new Set();
+  }
+
+  const rows = await prisma.eventInterested.findMany({
+    where: {
+      userId,
+      eventId: { in: eventIds },
+    },
+    select: { eventId: true },
+  });
+
+  return new Set(rows.map((row) => row.eventId));
+};
+
+export const findActiveInterestedUserIds = async (
+  eventId: string,
+  excludedUserId?: string,
+): Promise<string[]> => {
+  const interested = await prisma.eventInterested.findMany({
+    where: {
+      eventId,
+      ...(excludedUserId ? { userId: { not: excludedUserId } } : {}),
+      user: {
+        isRestricted: false,
+        emailVerified: true,
+      },
+    },
+    select: { userId: true },
+    orderBy: { id: "asc" },
+    take: EVENT_LIMITS.maxInterestedRecipients,
+  });
+
   return interested.map(({ userId }) => userId);
 };
 
-export const toggleEventInterested = async (eventId: string, userId: string) => {
-  return await prisma.$transaction(async (tx) => {
-    const existing = await tx.eventInterested.findUnique({
-      where: {
-        eventId_userId: {
-          eventId,
-          userId,
-        },
-      },
-    });
-
-    let isInterested = false;
-    if (existing) {
-      await tx.eventInterested.delete({
-        where: { id: existing.id },
-      });
-      isInterested = false;
-    } else {
-      await tx.eventInterested.create({
-        data: {
-          eventId,
-          userId,
-        },
-      });
-      isInterested = true;
-    }
-
-    const count = await tx.eventInterested.count({
-      where: { eventId },
-    });
-
-    return {
-      isInterested,
-      interestedCount: count,
-    };
-  });
-};
-
-export const getEventInterested = async (eventId: string, userId?: string) => {
-  const count = await prisma.eventInterested.count({
-    where: { eventId },
+export const toggleEventInterested = async (
+  eventId: string,
+  userId: string,
+): Promise<{ isInterested: boolean; interestedCount: number }> => {
+  const deleted = await prisma.eventInterested.deleteMany({
+    where: { eventId, userId },
   });
 
   let isInterested = false;
-  if (userId) {
-    const userInterest = await prisma.eventInterested.findUnique({
-      where: {
-        eventId_userId: {
-          eventId,
-          userId,
-        },
-      },
-    });
-    isInterested = !!userInterest;
+  if (deleted.count === 0) {
+    try {
+      await prisma.eventInterested.create({
+        data: { eventId, userId },
+      });
+      isInterested = true;
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2002"
+      ) {
+        isInterested = true;
+      } else if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2003"
+      ) {
+        throw new AppError("Campus event not found.", 404);
+      } else {
+        throw error;
+      }
+    }
   }
+
+  const interestedCount = await prisma.eventInterested.count({
+    where: { eventId },
+  });
 
   return {
     isInterested,
-    interestedCount: count,
+    interestedCount,
   };
 };
 
-export const updateCampusEvent = async (id: string, data: UpdateEventPayload) => {
-  return await prisma.campusEvent.update({
-    where: { id },
-    data: {
-      ...(data.title !== undefined ? { title: data.title } : {}),
-      ...(data.category !== undefined ? { category: data.category } : {}),
-      ...(data.description !== undefined ? { description: data.description } : {}),
-      ...(data.location !== undefined ? { location: data.location } : {}),
-      ...(data.organizer !== undefined ? { organizer: data.organizer } : {}),
-      ...(data.eventDate !== undefined ? { eventDate: data.eventDate } : {}),
-    },
-  });
+export const updateCampusEvent = async (
+  id: string,
+  data: UpdateEventPayload,
+): Promise<CampusEventBaseDto> => {
+  try {
+    const updated = await prisma.campusEvent.update({
+      where: { id },
+      select: eventWithCountSelect,
+      data: {
+        ...(data.title !== undefined ? { title: data.title } : {}),
+        ...(data.category !== undefined ? { category: data.category } : {}),
+        ...(data.description !== undefined
+          ? { description: data.description }
+          : {}),
+        ...(data.location !== undefined ? { location: data.location } : {}),
+        ...(data.organizer !== undefined ? { organizer: data.organizer } : {}),
+        ...(data.eventDate !== undefined ? { eventDate: data.eventDate } : {}),
+      },
+    });
+    return toBaseDto(updated);
+  } catch (error) {
+    return mapEventNotFound(error);
+  }
 };
 
 export const deleteCampusEventById = async (id: string) => {
-  return await prisma.$transaction(async (tx) => {
-    // Delete dependent interest relations first for bulletproof referential integrity
-    await tx.eventInterested.deleteMany({
-      where: { eventId: id },
-    });
-
-    return await tx.campusEvent.delete({
+  try {
+    return await prisma.campusEvent.delete({
       where: { id },
+      select: eventPublicSelect,
     });
-  });
+  } catch (error) {
+    return mapEventNotFound(error);
+  }
 };

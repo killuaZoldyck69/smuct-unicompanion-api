@@ -1,9 +1,20 @@
 import { Request, Response } from "express";
+import { AppError } from "../../utils/AppError";
 import { catchAsync } from "../../utils/catchAsync";
+import { GetEventsQuery } from "./event.schema";
 import * as eventService from "./event.service";
 
+const requireAuthenticatedUserId = (req: Request): string => {
+  const userId = req.user?.id;
+  if (!userId) {
+    throw new AppError("Unauthorized. Please log in to continue.", 401);
+  }
+  return userId;
+};
+
 export const createEvent = catchAsync(async (req: Request, res: Response) => {
-  const newEvent = await eventService.createEventService(req.body);
+  const actorId = requireAuthenticatedUserId(req);
+  const newEvent = await eventService.createEventService(req.body, actorId);
 
   res.status(201).json({
     success: true,
@@ -13,10 +24,11 @@ export const createEvent = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const getEvents = catchAsync(async (req: Request, res: Response) => {
-  const currentUserId = req.user?.id;
-  const query = req.query as any;
+  const currentUserId = requireAuthenticatedUserId(req);
+  const query = req.query as unknown as GetEventsQuery;
   const events = await eventService.getAllEventsService(query, currentUserId);
 
+  res.setHeader("Cache-Control", "private, no-cache");
   res.status(200).json({
     success: true,
     message: "Campus events retrieved successfully.",
@@ -25,12 +37,13 @@ export const getEvents = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const getEventById = catchAsync(async (req: Request, res: Response) => {
-  const currentUserId = req.user?.id;
+  const currentUserId = requireAuthenticatedUserId(req);
   const event = await eventService.getEventByIdService(
-    req.params.id as string,
+    String(req.params.id),
     currentUserId,
   );
 
+  res.setHeader("Cache-Control", "private, no-cache");
   res.status(200).json({
     success: true,
     message: "Campus event retrieved successfully.",
@@ -38,38 +51,33 @@ export const getEventById = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
-export const toggleInterested = catchAsync(async (req: Request, res: Response) => {
-  const userId = req.user!.id;
-  const eventId = req.params.id as string;
-  const result = await eventService.toggleEventInterestedService(eventId, userId);
+export const toggleInterested = catchAsync(
+  async (req: Request, res: Response) => {
+    const userId = requireAuthenticatedUserId(req);
+    const eventId = String(req.params.id);
+    const result = await eventService.toggleEventInterestedService(
+      eventId,
+      userId,
+    );
 
-  res.status(200).json({
-    success: true,
-    message: result.isInterested
-      ? "Event marked as interested."
-      : "Event removed from interested.",
-    data: result,
-  });
-});
-
-export const getInterestedStatus = catchAsync(async (req: Request, res: Response) => {
-  const userId = req.user?.id;
-  const eventId = req.params.id as string;
-  const result = await eventService.getEventInterestedStatusService(
-    eventId,
-    userId,
-  );
-
-  res.status(200).json({
-    success: true,
-    message: "Interested status retrieved successfully.",
-    data: result,
-  });
-});
+    res.status(200).json({
+      success: true,
+      message: result.isInterested
+        ? "Event marked as interested."
+        : "Event removed from interested.",
+      data: result,
+    });
+  },
+);
 
 export const updateEvent = catchAsync(async (req: Request, res: Response) => {
-  const id = req.params.id as string;
-  const updatedEvent = await eventService.updateEventService(id, req.body);
+  const actorId = requireAuthenticatedUserId(req);
+  const id = String(req.params.id);
+  const updatedEvent = await eventService.updateEventService(
+    id,
+    req.body,
+    actorId,
+  );
 
   res.status(200).json({
     success: true,
@@ -79,9 +87,10 @@ export const updateEvent = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const deleteEvent = catchAsync(async (req: Request, res: Response) => {
-  const id = req.params.id as string;
+  const actorId = requireAuthenticatedUserId(req);
+  const id = String(req.params.id);
 
-  await eventService.deleteEventService(id);
+  await eventService.deleteEventService(id, actorId);
 
   res.status(200).json({
     success: true,

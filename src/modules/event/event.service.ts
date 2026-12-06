@@ -1,132 +1,374 @@
+import { appCache } from "../../lib/cache";
 import { AppError } from "../../utils/AppError";
+import {
+  createNotifications,
+  createNotificationsForAllUsers,
+} from "../notification/notification.service";
+import {
+  EVENT_CACHE_INVALIDATION_PATTERN,
+  EVENT_INTEREST_LIST_INVALIDATION_PATTERN,
+  EVENT_LIMITS,
+  eventDetailCacheKey,
+  getEventDhakaDayBounds,
+  hasMaterialEventUpdate,
+  isEventPastInDhaka,
+  normalizeEventPagination,
+  resolveEventListCacheKey,
+  sanitizeEventPlainTextField,
+  validateAndSanitizeEventDescription,
+} from "./event.domain";
 import * as eventRepository from "./event.repository";
-import { CreateEventPayload, UpdateEventPayload, GetEventsQuery } from "./event.schema";
-import { eventCache } from "./event.cache";
-import { createNotifications, createNotificationsForAllUsers } from "../notification/notification.service";
+import type {
+  CampusEventBaseDto,
+  CampusEventDto,
+  PaginatedEventsBaseResult,
+  PaginatedEventsResult,
+} from "./event.repository";
+import {
+  CreateEventPayload,
+  GetEventsQuery,
+  UpdateEventPayload,
+} from "./event.schema";
 
-export const createEventService = async (data: CreateEventPayload) => {
-  const newEvent = await eventRepository.createCampusEvent(data);
-  await createNotificationsForAllUsers({
-    type: "CAMPUS_EVENT",
-    title: "New campus event",
-    body: newEvent.title,
-    route: `/(tabs)/events?eventId=${newEvent.id}`,
-    dedupeKey: `campus-event:${newEvent.id}`,
-  });
-  eventCache.invalidateAll();
+export const invalidateEventCaches = (): void => {
+  appCache.delPattern(EVENT_CACHE_INVALIDATION_PATTERN);
+};
+
+export const invalidateEventInterestCaches = (eventId: string): void => {
+  appCache.del(eventDetailCacheKey(eventId));
+  appCache.delPattern(EVENT_INTEREST_LIST_INVALIDATION_PATTERN);
+};
+
+function sanitizeRequiredPlainField(
+  value: string,
+  fieldLabel: string,
+  minLength: number,
+  maxLength: number,
+): string {
+  const clean = sanitizeEventPlainTextField(value);
+  if (clean.length < minLength) {
+    throw new AppError(
+      `${fieldLabel} must be at least ${minLength} characters.`,
+      400,
+    );
+  }
+  if (clean.length > maxLength) {
+    throw new AppError(
+      `${fieldLabel} must not exceed ${maxLength} characters.`,
+      400,
+    );
+  }
+  return clean;
+}
+
+function sanitizeOptionalPlainField(
+  value: string | null | undefined,
+  fieldLabel: string,
+  maxLength: number,
+): string | null {
+  if (value === null || value === undefined) return null;
+  const clean = sanitizeEventPlainTextField(value);
+  if (!clean) return null;
+  if (clean.length > maxLength) {
+    throw new AppError(
+      `${fieldLabel} must not exceed ${maxLength} characters.`,
+      400,
+    );
+  }
+  return clean;
+}
+
+export function sanitizeCreateEventPayload(
+  data: CreateEventPayload,
+): CreateEventPayload {
+  const descriptionResult = validateAndSanitizeEventDescription(data.description);
+  if (descriptionResult.error) {
+    throw new AppError(descriptionResult.error, 400);
+  }
+
+  return {
+    title: sanitizeRequiredPlainField(
+      data.title,
+      "Event title",
+      EVENT_LIMITS.titleMin,
+      EVENT_LIMITS.titleMax,
+    ),
+    category: data.category,
+    description: descriptionResult.cleanHtml,
+    location: sanitizeRequiredPlainField(
+      data.location,
+      "Event location",
+      EVENT_LIMITS.locationMin,
+      EVENT_LIMITS.locationMax,
+    ),
+    organizer: sanitizeOptionalPlainField(
+      data.organizer,
+      "Organizer name",
+      EVENT_LIMITS.organizerMax,
+    ),
+    eventDate: data.eventDate,
+    ...(data.idempotencyKey ? { idempotencyKey: data.idempotencyKey } : {}),
+  };
+}
+
+export function sanitizeUpdateEventPayload(
+  data: UpdateEventPayload,
+): UpdateEventPayload {
+  const sanitized: UpdateEventPayload = {};
+
+  if (data.title !== undefined) {
+    sanitized.title = sanitizeRequiredPlainField(
+      data.title,
+      "Event title",
+      EVENT_LIMITS.titleMin,
+      EVENT_LIMITS.titleMax,
+    );
+  }
+  if (data.category !== undefined) {
+    sanitized.category = data.category;
+  }
+  if (data.description !== undefined) {
+    const descriptionResult = validateAndSanitizeEventDescription(
+      data.description,
+    );
+    if (descriptionResult.error) {
+      throw new AppError(descriptionResult.error, 400);
+    }
+    sanitized.description = descriptionResult.cleanHtml;
+  }
+  if (data.location !== undefined) {
+    sanitized.location = sanitizeRequiredPlainField(
+      data.location,
+      "Event location",
+      EVENT_LIMITS.locationMin,
+      EVENT_LIMITS.locationMax,
+    );
+  }
+  if (data.organizer !== undefined) {
+    sanitized.organizer = sanitizeOptionalPlainField(
+      data.organizer,
+      "Organizer name",
+      EVENT_LIMITS.organizerMax,
+    );
+  }
+  if (data.eventDate !== undefined) {
+    sanitized.eventDate = data.eventDate;
+  }
+
+  return sanitized;
+}
+
+const withInterestedFlag = (
+  ev: CampusEventBaseDto,
+  interestedIds: Set<string>,
+): CampusEventDto => ({
+  ...ev,
+  isInterested: interestedIds.has(ev.id),
+});
+
+const hydrateListWithUserInterest = async (
+  base: PaginatedEventsBaseResult,
+  currentUserId?: string,
+): Promise<PaginatedEventsResult> => {
+  const candidateIds = new Set<string>();
+  for (const item of base.items) {
+    if (item.interestedCount > 0) {
+      candidateIds.add(item.id);
+    }
+  }
+  if (base.nextUpcomingEvent && base.nextUpcomingEvent.interestedCount > 0) {
+    candidateIds.add(base.nextUpcomingEvent.id);
+  }
+
+  const interestedIds =
+    currentUserId && candidateIds.size > 0
+      ? await eventRepository.findUserInterestedEventIds(currentUserId, [
+          ...candidateIds,
+        ])
+      : new Set<string>();
+
+  return {
+    ...base,
+    items: base.items.map((item) => withInterestedFlag(item, interestedIds)),
+    nextUpcomingEvent: base.nextUpcomingEvent
+      ? withInterestedFlag(base.nextUpcomingEvent, interestedIds)
+      : null,
+  };
+};
+
+export const createEventService = async (
+  data: CreateEventPayload,
+  creatorId?: string,
+): Promise<CampusEventDto> => {
+  const sanitized = sanitizeCreateEventPayload(data);
+  const { event: newEvent, isReplay } =
+    await eventRepository.createCampusEvent(sanitized);
+
+  if (isReplay) {
+    return newEvent;
+  }
+
+  invalidateEventCaches();
+
+  void createNotificationsForAllUsers(
+    {
+      type: "CAMPUS_EVENT",
+      title: "New campus event",
+      body: newEvent.title,
+      route: `/(tabs)/events?eventId=${newEvent.id}`,
+      dedupeKey: `campus-event:${newEvent.id}`,
+    },
+    creatorId ? [creatorId] : [],
+  );
+
   return newEvent;
 };
 
 export const getAllEventsService = async (
   query?: GetEventsQuery,
-  currentUserId?: string
-) => {
-  const page = query?.page || 1;
-  const limit = query?.limit || 10;
-  const tab = query?.tab || "upcoming";
-  const category = query?.category?.trim() || "";
-  const search = query?.search?.trim() || "";
-  const sortBy = query?.sortBy || "eventDate";
-  const sortOrder = query?.sortOrder || (tab === "past" ? "desc" : "asc");
-
-  const cacheKey = `events:${currentUserId || "anon"}:${tab}:${category}:${search}:${page}:${limit}:${sortBy}:${sortOrder}`;
-  const cached = eventCache.get<any>(cacheKey);
-  if (cached) {
-    return cached;
-  }
-
-  const result = await eventRepository.findPaginatedCampusEvents({
-    page,
-    limit,
-    tab,
-    category,
-    search,
-    sortBy,
-    sortOrder,
-    currentUserId,
-  });
-
-  // Cache for 60 seconds (high read throughput)
-  eventCache.set(cacheKey, result, 60);
-  return result;
-};
-
-export const getEventByIdService = async (id: string, currentUserId?: string) => {
-  const existingEvent = await eventRepository.findCampusEventById(id, currentUserId);
-
-  if (!existingEvent) {
-    throw new AppError("Campus event not found.", 404);
-  }
-
-  return existingEvent;
-};
-
-export const toggleEventInterestedService = async (eventId: string, userId: string) => {
-  const existingEvent = await eventRepository.findCampusEventById(eventId);
-
-  if (!existingEvent) {
-    throw new AppError("Campus event not found.", 404);
-  }
-
-  const eventDate = new Date(existingEvent.eventDate);
+  currentUserId?: string,
+): Promise<PaginatedEventsResult> => {
   const now = new Date();
-  const isToday = eventDate.toDateString() === now.toDateString();
-  const isPast = eventDate.getTime() < now.getTime() && !isToday;
-  if (isPast) {
+  const normalized = normalizeEventPagination(query);
+  const { dayKey } = getEventDhakaDayBounds(now);
+  const cacheKey = resolveEventListCacheKey(normalized, dayKey);
+
+  const baseResult = cacheKey
+    ? await appCache.getOrSet(
+        cacheKey,
+        () => eventRepository.findPaginatedCampusEventsShared(normalized, now),
+        EVENT_LIMITS.cacheTtlSeconds,
+      )
+    : await eventRepository.findPaginatedCampusEventsShared(normalized, now);
+
+  return hydrateListWithUserInterest(baseResult, currentUserId);
+};
+
+export const getEventByIdService = async (
+  id: string,
+  currentUserId?: string,
+): Promise<CampusEventDto> => {
+  const baseEvent = await appCache.getOrSet(
+    eventDetailCacheKey(id),
+    async () => {
+      const ev = await eventRepository.findCampusEventByIdShared(id);
+      if (!ev) {
+        throw new AppError("Campus event not found.", 404);
+      }
+      return ev;
+    },
+    EVENT_LIMITS.cacheTtlSeconds,
+  );
+
+  const interestedIds =
+    currentUserId && baseEvent.interestedCount > 0
+      ? await eventRepository.findUserInterestedEventIds(currentUserId, [id])
+      : new Set<string>();
+
+  return withInterestedFlag(baseEvent, interestedIds);
+};
+
+export const toggleEventInterestedService = async (
+  eventId: string,
+  userId: string,
+) => {
+  const existingEvent = await eventRepository.findEventSummaryForToggle(eventId);
+
+  if (!existingEvent) {
+    throw new AppError("Campus event not found.", 404);
+  }
+
+  if (isEventPastInDhaka(existingEvent.eventDate)) {
     throw new AppError("Cannot mark interest in past events.", 400);
   }
 
   const result = await eventRepository.toggleEventInterested(eventId, userId);
-  eventCache.invalidateAll();
+  invalidateEventInterestCaches(eventId);
   return result;
 };
 
-export const getEventInterestedStatusService = async (eventId: string, userId?: string) => {
-  const existingEvent = await eventRepository.findCampusEventById(eventId);
+const notifyInterestedUsersOnMaterialUpdate = async (
+  event: CampusEventBaseDto,
+  actorId?: string,
+): Promise<void> => {
+  try {
+    const interestedUserIds =
+      await eventRepository.findActiveInterestedUserIds(event.id, actorId);
+    if (!interestedUserIds.length) return;
 
-  if (!existingEvent) {
-    throw new AppError("Campus event not found.", 404);
+    await createNotifications(interestedUserIds, {
+      type: "CAMPUS_EVENT_UPDATED",
+      title: "Campus event updated",
+      body: event.title,
+      route: `/(tabs)/events?eventId=${event.id}`,
+      dedupeKey: `campus-event:${event.id}:updated:${event.updatedAt.toISOString()}`,
+    });
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "events.update_notify_failed",
+        eventId: event.id,
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      }),
+    );
   }
-
-  return await eventRepository.getEventInterested(eventId, userId);
 };
 
-export const updateEventService = async (id: string, data: UpdateEventPayload) => {
-  const existingEvent = await eventRepository.findCampusEventById(id);
+export const updateEventService = async (
+  id: string,
+  data: UpdateEventPayload,
+  actorId?: string,
+): Promise<CampusEventDto> => {
+  const sanitized = sanitizeUpdateEventPayload(data);
+  const existingEvent = await eventRepository.findEventMetadataById(id);
 
   if (!existingEvent) {
     throw new AppError("Campus event not found.", 404);
   }
 
-  const updatedEvent = await eventRepository.updateCampusEvent(id, data);
-  await createNotificationsForAllUsers({
-    type: "CAMPUS_EVENT_UPDATED",
-    title: "Campus event updated",
-    body: updatedEvent.title,
-    route: `/(tabs)/events?eventId=${updatedEvent.id}`,
-    dedupeKey: `campus-event:${updatedEvent.id}:updated:${updatedEvent.updatedAt.toISOString()}`,
-  });
-  eventCache.invalidateAll();
-  return updatedEvent;
+  const updatedEvent = await eventRepository.updateCampusEvent(id, sanitized);
+  invalidateEventCaches();
+
+  if (
+    !isEventPastInDhaka(updatedEvent.eventDate) &&
+    hasMaterialEventUpdate(existingEvent, updatedEvent)
+  ) {
+    void notifyInterestedUsersOnMaterialUpdate(updatedEvent, actorId);
+  }
+
+  const interestedIds =
+    actorId && updatedEvent.interestedCount > 0
+      ? await eventRepository.findUserInterestedEventIds(actorId, [id])
+      : new Set<string>();
+
+  return withInterestedFlag(updatedEvent, interestedIds);
 };
 
-export const deleteEventService = async (id: string) => {
-  const existingEvent = await eventRepository.findCampusEventById(id);
+export const deleteEventService = async (id: string, actorId?: string) => {
+  const existingEvent = await eventRepository.findEventMetadataById(id);
 
   if (!existingEvent) {
     throw new AppError("Campus event not found.", 404);
   }
 
-  const interestedUserIds = await eventRepository.findInterestedUserIds(id);
+  const shouldNotifyCancelled = !isEventPastInDhaka(existingEvent.eventDate);
+  const interestedUserIds = shouldNotifyCancelled
+    ? await eventRepository.findActiveInterestedUserIds(id, actorId)
+    : [];
+
   const deleted = await eventRepository.deleteCampusEventById(id);
-  await createNotifications(interestedUserIds, {
-    type: "CAMPUS_EVENT_CANCELLED",
-    title: "Campus event cancelled",
-    body: existingEvent.title,
-    route: "/(tabs)/events",
-    dedupeKey: `campus-event:${id}:cancelled`,
-  });
-  eventCache.invalidateAll();
+  invalidateEventCaches();
+
+  if (shouldNotifyCancelled && interestedUserIds.length > 0) {
+    void createNotifications(interestedUserIds, {
+      type: "CAMPUS_EVENT_CANCELLED",
+      title: "Campus event cancelled",
+      body: existingEvent.title,
+      route: "/(tabs)/events",
+      dedupeKey: `campus-event:${id}:cancelled`,
+    });
+  }
+
   return deleted;
 };
-

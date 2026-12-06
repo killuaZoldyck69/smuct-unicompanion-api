@@ -20,6 +20,17 @@ const CLASS_REMINDER_MIN_LEAD_MINUTES = 10;
 const CLASS_REMINDER_MAX_LEAD_MINUTES = 16;
 export const EXAM_REMINDER_WINDOW_START_HOUR = 8;
 export const EXAM_REMINDER_WINDOW_END_HOUR = 22;
+export const EVENT_REMINDER_MIN_LEAD_MINUTES = 15;
+export const EVENT_REMINDER_MAX_LEAD_MINUTES = 75;
+export const EVENT_REMINDER_MAX_RECIPIENTS = 5_000;
+export const MAX_TRACKED_EVENT_REMINDERS = 20_000;
+
+const DHAKA_TIME_12H_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  timeZone: TIME_ZONE,
+  hour: "numeric",
+  minute: "2-digit",
+  hour12: true,
+});
 
 const DHAKA_PARTS_FORMATTER = new Intl.DateTimeFormat("en-CA", {
   timeZone: TIME_ZONE,
@@ -236,33 +247,148 @@ export const buildUpcomingExamReminders = (
   return pending;
 };
 
+export const computeEventReminderWindow = (
+  now: Date = new Date(),
+): { start: Date; end: Date } => ({
+  start: new Date(now.getTime() + EVENT_REMINDER_MIN_LEAD_MINUTES * MINUTE_MS),
+  end: new Date(now.getTime() + EVENT_REMINDER_MAX_LEAD_MINUTES * MINUTE_MS),
+});
+
+export const formatEventReminderBody = (
+  title: string,
+  eventDate: Date,
+): string => `${title} starts at ${DHAKA_TIME_12H_FORMATTER.format(eventDate)}.`;
+
+const dispatchedEventReminderRecipients = new Map<string, number>();
+
+const eventReminderRecipientKey = (eventId: string, userId: string): string =>
+  `${eventId}:${userId}`;
+
+const pruneExpiredEventReminders = (now: Date): void => {
+  const nowMs = now.getTime();
+  for (const [key, eventDateMs] of dispatchedEventReminderRecipients.entries()) {
+    if (eventDateMs < nowMs) {
+      dispatchedEventReminderRecipients.delete(key);
+    }
+  }
+};
+
+const hasEventReminderKey = (eventId: string, userId: string): boolean =>
+  dispatchedEventReminderRecipients.has(
+    eventReminderRecipientKey(eventId, userId),
+  );
+
+const recordEventReminderKey = (
+  eventId: string,
+  userId: string,
+  eventDateMs: number,
+): void => {
+  const key = eventReminderRecipientKey(eventId, userId);
+  if (
+    !dispatchedEventReminderRecipients.has(key) &&
+    dispatchedEventReminderRecipients.size >= MAX_TRACKED_EVENT_REMINDERS
+  ) {
+    const oldestKey = dispatchedEventReminderRecipients.keys().next().value;
+    if (oldestKey) {
+      dispatchedEventReminderRecipients.delete(oldestKey);
+    }
+  }
+  dispatchedEventReminderRecipients.set(key, eventDateMs);
+};
+
+export const isEventReminderDispatched = (
+  eventId: string,
+  userId: string,
+  now: Date = new Date(),
+): boolean => {
+  pruneExpiredEventReminders(now);
+  return hasEventReminderKey(eventId, userId);
+};
+
+export const markEventReminderDispatched = (
+  eventId: string,
+  userId: string,
+  eventDate: Date,
+  now: Date = new Date(),
+): void => {
+  pruneExpiredEventReminders(now);
+  if (eventDate.getTime() >= now.getTime()) {
+    recordEventReminderKey(eventId, userId, eventDate.getTime());
+  }
+};
+
+export const resetDispatchedEventReminderCache = (): void => {
+  dispatchedEventReminderRecipients.clear();
+};
+
 const dispatchEventReminders = async (now: Date) => {
-  const eventReminderStart = new Date(now.getTime() + 60 * MINUTE_MS);
-  eventReminderStart.setSeconds(0, 0);
-  const eventReminderEnd = new Date(eventReminderStart.getTime() + MINUTE_MS);
+  const startedAt = Date.now();
+  pruneExpiredEventReminders(now);
+  const { start, end } = computeEventReminderWindow(now);
 
   const upcomingEvents = await prisma.campusEvent.findMany({
-    where: { eventDate: { gte: eventReminderStart, lt: eventReminderEnd } },
+    where: { eventDate: { gte: start, lt: end } },
+    orderBy: [{ eventDate: "asc" }, { id: "asc" }],
     take: 200,
     select: {
       id: true,
       title: true,
-      interested: { select: { userId: true } },
+      eventDate: true,
+      interested: {
+        where: {
+          user: {
+            isRestricted: false,
+            emailVerified: true,
+          },
+        },
+        orderBy: { id: "asc" },
+        take: EVENT_REMINDER_MAX_RECIPIENTS,
+        select: { userId: true },
+      },
     },
   });
 
+  if (upcomingEvents.length === 0) return;
+
+  let eventsQueued = 0;
+  let recipientsQueued = 0;
+
   for (const event of upcomingEvents) {
-    await createNotifications(
-      event.interested.map(({ userId }) => userId),
-      {
-        type: "CAMPUS_EVENT_REMINDER",
-        title: "Campus event starting soon",
-        body: `${event.title} starts in about one hour.`,
-        route: `/(tabs)/events?eventId=${event.id}`,
-        dedupeKey: `campus-event-reminder:${event.id}`,
-      },
-    );
+    const pendingUserIds = event.interested
+      .map(({ userId }) => userId)
+      .filter((userId) => !hasEventReminderKey(event.id, userId));
+    if (pendingUserIds.length === 0) continue;
+
+    const persisted = await createNotifications(pendingUserIds, {
+      type: "CAMPUS_EVENT_REMINDER",
+      title: "Campus event starting soon",
+      body: formatEventReminderBody(event.title, event.eventDate),
+      route: `/(tabs)/events?eventId=${event.id}`,
+      dedupeKey: `campus-event-reminder:${event.id}`,
+    });
+
+    if (persisted) {
+      const eventDateMs = event.eventDate.getTime();
+      eventsQueued += 1;
+      recipientsQueued += pendingUserIds.length;
+      if (eventDateMs >= now.getTime()) {
+        for (const userId of pendingUserIds) {
+          recordEventReminderKey(event.id, userId, eventDateMs);
+        }
+      }
+    }
   }
+
+  console.info(
+    JSON.stringify({
+      level: "info",
+      event: "academic_reminders.event_pass_completed",
+      eventsScanned: upcomingEvents.length,
+      eventsQueued,
+      recipientsQueued,
+      durationMs: Date.now() - startedAt,
+    }),
+  );
 };
 
 let dispatchedExamDayKey: string | null = null;
