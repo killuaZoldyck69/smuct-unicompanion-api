@@ -34,9 +34,11 @@ model Complaint {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([userId])
-  @@index([deletedAt])
-  @@index([status, createdAt(sort: Desc)])
+  @@index([userId, deletedAt, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([userId, deletedAt, status, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([deletedAt, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([deletedAt, status, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([deletedAt, category, createdAt(sort: Desc), id(sort: Desc)])
 }
 
 // ==============================

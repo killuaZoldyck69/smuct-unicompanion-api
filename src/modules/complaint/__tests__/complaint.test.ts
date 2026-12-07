@@ -1,4 +1,7 @@
-import { sanitizeComplaint } from "../complaint.service";
+import {
+  sanitizeComplaint,
+  validateComplaintStatusTransition,
+} from "../complaint.domain";
 import {
   createComplaintSchema,
   updateComplaintSchema,
@@ -20,47 +23,11 @@ function assertEquals(actual: any, expected: any, message: string) {
   }
 }
 
-// State transition validator simulating the service logic
-function validateStatusTransition(currentStatus: string, newStatus: string): { valid: boolean; error?: string } {
-  if (currentStatus === newStatus) {
-    return { valid: false, error: `Complaint is already ${newStatus.toLowerCase()}` };
-  }
-
-  switch (currentStatus) {
-    case "PENDING":
-      if (newStatus === "RESOLVED") {
-        return { valid: false, error: "A pending complaint must first be accepted before it can be resolved" };
-      }
-      if (newStatus !== "ACCEPTED" && newStatus !== "REJECTED") {
-        return { valid: false, error: `Invalid status transition from PENDING to ${newStatus}` };
-      }
-      return { valid: true };
-
-    case "ACCEPTED":
-      if (newStatus === "PENDING") {
-        return { valid: false, error: "Cannot revert an accepted complaint back to pending" };
-      }
-      if (newStatus !== "RESOLVED" && newStatus !== "REJECTED") {
-        return { valid: false, error: `Invalid status transition from ACCEPTED to ${newStatus}` };
-      }
-      return { valid: true };
-
-    case "RESOLVED":
-      return { valid: false, error: "Resolved complaints cannot undergo further status transitions" };
-
-    case "REJECTED":
-      return { valid: false, error: "Rejected complaints cannot undergo further status transitions" };
-
-    default:
-      return { valid: false, error: "Invalid complaint status" };
-  }
-}
-
 export function runComplaintUnitTests() {
   console.log("🧪 Running Complaint & Lifecycle Unit Tests...\n");
 
   // 1. Anonymity test: Anonymous complaint viewed by admin
-  console.log("  [1/7] Testing Anonymous Complaint Masking for Admin...");
+  console.log("  [1/12] Testing Anonymous Complaint Masking for Admin...");
   const anonymousComplaint = {
     id: "comp-123",
     userId: "user-456",
@@ -77,19 +44,19 @@ export function runComplaintUnitTests() {
     },
   };
 
-  const adminView = sanitizeComplaint(anonymousComplaint, "admin-999", "ADMIN");
+  const adminView = sanitizeComplaint(anonymousComplaint, "admin-999");
   assertEquals(adminView.user, null, "Admin must NOT see user object for anonymous complaints");
   assertEquals(adminView.userId, null, "Admin must NOT see userId for anonymous complaints");
   assertEquals(adminView.title, "Hostel Wi-Fi issue", "Complaint title remains intact");
 
   // 2. Anonymity test: Anonymous complaint viewed by author
-  console.log("  [2/7] Testing Anonymous Complaint View for Author...");
-  const authorView = sanitizeComplaint(anonymousComplaint, "user-456", "STUDENT");
+  console.log("  [2/12] Testing Anonymous Complaint View for Author...");
+  const authorView = sanitizeComplaint(anonymousComplaint, "user-456");
   assert(authorView.user !== null, "Author should see their own user info");
   assertEquals(authorView.userId, "user-456", "Author retains userId");
 
   // 3. Non-anonymous complaint: Identity visible to admin
-  console.log("  [3/7] Testing Public / Standard Complaint Identity Preservation...");
+  console.log("  [3/12] Testing Public / Standard Complaint Identity Preservation...");
   const publicComplaint = {
     id: "comp-789",
     userId: "user-789",
@@ -106,7 +73,7 @@ export function runComplaintUnitTests() {
     },
   };
 
-  const publicAdminView = sanitizeComplaint(publicComplaint, "admin-999", "ADMIN");
+  const publicAdminView = sanitizeComplaint(publicComplaint, "admin-999");
   assert(publicAdminView.user !== null, "Public complaint user must NOT be null");
   assertEquals(publicAdminView.user?.name, "Sabbir Ahmed", "Complainant name preserved");
   assertEquals(publicAdminView.userId, "user-789", "Complainant userId preserved");
@@ -134,45 +101,46 @@ export function runComplaintUnitTests() {
     },
   };
 
-  const facultyAdminView = sanitizeComplaint(facultyComplaint, "admin-999", "ADMIN");
+  const facultyAdminView = sanitizeComplaint(facultyComplaint, "admin-999");
   assert(facultyAdminView.user !== null, "Faculty public complaint user must NOT be null");
   assertEquals(facultyAdminView.user?.teacherProfile?.teacherId, "FAC-1002", "Teacher ID preserved");
   assertEquals(facultyAdminView.user?.role, "TEACHER", "Teacher role preserved");
 
   // 5. Lifecycle rule: PENDING -> ACCEPTED (valid) & PENDING -> REJECTED (valid)
   console.log("  [5/12] Testing PENDING Lifecycle Transitions...");
-  const pendingToAccepted = validateStatusTransition("PENDING", "ACCEPTED");
+  const pendingToAccepted = validateComplaintStatusTransition("PENDING", "ACCEPTED");
   assert(pendingToAccepted.valid, "PENDING -> ACCEPTED must be valid");
 
-  const pendingToRejected = validateStatusTransition("PENDING", "REJECTED");
+  const pendingToRejected = validateComplaintStatusTransition("PENDING", "REJECTED");
   assert(pendingToRejected.valid, "PENDING -> REJECTED must be valid");
 
   // 6. Lifecycle rule: PENDING -> RESOLVED (INVALID!)
   console.log("  [6/12] Testing Direct Resolution Prevention (Must Accept First)...");
-  const pendingToResolved = validateStatusTransition("PENDING", "RESOLVED");
+  const pendingToResolved = validateComplaintStatusTransition("PENDING", "RESOLVED");
   assert(!pendingToResolved.valid, "PENDING -> RESOLVED must be rejected");
   assert(
-    !!pendingToResolved.error?.includes("must first be accepted"),
+    !pendingToResolved.valid &&
+      pendingToResolved.message.includes("must first be accepted"),
     "Should explain complaint must first be accepted",
   );
 
   // 7. Lifecycle rule: ACCEPTED -> RESOLVED (valid) & ACCEPTED -> PENDING (INVALID!)
   console.log("  [7/12] Testing ACCEPTED Lifecycle Transitions...");
-  const acceptedToResolved = validateStatusTransition("ACCEPTED", "RESOLVED");
+  const acceptedToResolved = validateComplaintStatusTransition("ACCEPTED", "RESOLVED");
   assert(acceptedToResolved.valid, "ACCEPTED -> RESOLVED must be valid");
 
-  const acceptedToPending = validateStatusTransition("ACCEPTED", "PENDING");
+  const acceptedToPending = validateComplaintStatusTransition("ACCEPTED", "PENDING");
   assert(!acceptedToPending.valid, "ACCEPTED -> PENDING must be rejected");
 
   // 8. Lifecycle rule: Terminal states (RESOLVED, REJECTED)
   console.log("  [8/12] Testing Terminal State Immutability (RESOLVED / REJECTED)...");
-  const resolvedToAccepted = validateStatusTransition("RESOLVED", "ACCEPTED");
+  const resolvedToAccepted = validateComplaintStatusTransition("RESOLVED", "ACCEPTED");
   assert(!resolvedToAccepted.valid, "RESOLVED complaint cannot transition");
 
-  const rejectedToAccepted = validateStatusTransition("REJECTED", "ACCEPTED");
+  const rejectedToAccepted = validateComplaintStatusTransition("REJECTED", "ACCEPTED");
   assert(!rejectedToAccepted.valid, "REJECTED complaint cannot transition");
 
-  const duplicateCheck = validateStatusTransition("ACCEPTED", "ACCEPTED");
+  const duplicateCheck = validateComplaintStatusTransition("ACCEPTED", "ACCEPTED");
   assert(!duplicateCheck.valid, "Duplicate status transition must be rejected");
 
   // 9. Schema test: Create complaint schema validation

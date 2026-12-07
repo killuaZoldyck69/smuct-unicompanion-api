@@ -1,7 +1,10 @@
 import { Request, Response } from "express";
 import { catchAsync } from "../../utils/catchAsync";
 import * as complaintService from "./complaint.service";
-import type { ComplaintStatus } from "../../../generated/prisma/enums";
+import type {
+  AdminComplaintsQueryPayload,
+  GetMyComplaintsQueryPayload,
+} from "./complaint.schema";
 
 export const createComplaint = catchAsync(
   async (req: Request, res: Response) => {
@@ -19,12 +22,13 @@ export const createComplaint = catchAsync(
 
 export const getMyComplaints = catchAsync(
   async (req: Request, res: Response) => {
-    const { status, page, limit } = req.query;
+    const { status, page, limit } =
+      req.query as unknown as GetMyComplaintsQueryPayload;
 
     const result = await complaintService.getMyComplaintsService(req.user.id, {
-      status: status ? (status as ComplaintStatus) : undefined,
-      page: page ? parseInt(page as string, 10) : undefined,
-      limit: limit ? parseInt(limit as string, 10) : undefined,
+      status,
+      page,
+      limit,
     });
 
     res.status(200).json({
@@ -60,14 +64,15 @@ export const getAdminComplaintStats = catchAsync(
 
 export const getAllComplaints = catchAsync(
   async (req: Request, res: Response) => {
-    const { status, search, category, page, limit } = req.query;
+    const { status, search, category, page, limit } =
+      req.query as unknown as AdminComplaintsQueryPayload;
 
     const result = await complaintService.getAllComplaintsService({
-      status: status ? (status as any) : undefined,
-      search: search ? String(search) : undefined,
-      category: category ? String(category) : undefined,
-      page: page ? parseInt(page as string, 10) : undefined,
-      limit: limit ? parseInt(limit as string, 10) : undefined,
+      status,
+      search,
+      category,
+      page,
+      limit,
     });
 
     res.status(200).json({
@@ -99,7 +104,6 @@ export const updateComplaint = catchAsync(
     const updated = await complaintService.updateComplaintService(
       req.params.id as string,
       req.user.id,
-      req.user.role,
       req.body,
     );
     res.status(200).json({
