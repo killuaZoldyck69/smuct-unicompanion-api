@@ -28,6 +28,7 @@ export const adminForumReportsQuerySchema = z.object({
         "MARKETPLACE_POST",
         "MARKETPLACE_COMMENT",
         "MEME_POST",
+        "BLOOD_POST",
       ])
       .default("ALL"),
     page: z.coerce.number().int().min(1).default(1),

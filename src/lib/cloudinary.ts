@@ -65,7 +65,6 @@ export function resolveCloudinaryFolder(folder?: string): string {
     "campus-hub/forum": `${PROJECT_ROOT_FOLDER}/campus-hub/forum`,
     profiles: `${PROJECT_ROOT_FOLDER}/profiles`,
     notices: `${PROJECT_ROOT_FOLDER}/notices`,
-    blood: `${PROJECT_ROOT_FOLDER}/blood`,
     hubs: `${PROJECT_ROOT_FOLDER}/hubs`,
   };
 

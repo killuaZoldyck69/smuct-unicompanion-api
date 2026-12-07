@@ -7,6 +7,10 @@ import { deleteUnreferencedMemeImages } from "../meme/meme.media";
 import { publicUserSelect } from "../forum/forum.repository";
 import { extractPlainText } from "../forum/forum.sanitizer";
 import {
+  BLOOD_GLOBAL_COUNTS_CACHE_KEY,
+  formatBloodGroupSymbol,
+} from "../blood/blood.domain";
+import {
   AdminForumReportsQuery,
   AdminResolveReportPayload,
 } from "./admin.schema";
@@ -18,6 +22,7 @@ const FORUM_TARGET_TYPES = [
   "MARKETPLACE_POST",
   "MARKETPLACE_COMMENT",
   "MEME_POST",
+  "BLOOD_POST",
 ] as const;
 
 const safeModerationActorSelect = {
@@ -118,6 +123,13 @@ export const getForumReportsQueueService = async (
         .map((r) => r.targetId),
     ),
   ];
+  const uniqueBloodPostIds = [
+    ...new Set(
+      reports
+        .filter((r) => r.targetType === "BLOOD_POST")
+        .map((r) => r.targetId),
+    ),
+  ];
   const uniqueTargetIds = [...new Set(targetPairs.map((p) => p.targetId))];
 
   const groupedTargetTypeFilter =
@@ -133,6 +145,7 @@ export const getForumReportsQueueService = async (
     liveMarketplacePosts,
     liveMarketplaceComments,
     liveMemes,
+    liveBloodPosts,
   ] = await Promise.all([
     uniqueTargetIds.length
       ? prisma.contentReport.groupBy({
@@ -235,6 +248,21 @@ export const getForumReportsQueueService = async (
           },
         })
       : Promise.resolve([]),
+    uniqueBloodPostIds.length
+      ? prisma.bloodPost.findMany({
+          where: { id: { in: uniqueBloodPostIds } },
+          select: {
+            id: true,
+            patientName: true,
+            patientCondition: true,
+            bloodGroup: true,
+            location: true,
+            isFulfilled: true,
+            isHiddenByModeration: true,
+            createdAt: true,
+          },
+        })
+      : Promise.resolve([]),
   ]);
 
   const pendingByTarget = new Map<string, number>();
@@ -252,6 +280,7 @@ export const getForumReportsQueueService = async (
     liveMarketplaceComments.map((mc) => [mc.id, mc]),
   );
   const memeById = new Map(liveMemes.map((m) => [m.id, m]));
+  const bloodPostById = new Map(liveBloodPosts.map((bp) => [bp.id, bp]));
 
   const enriched = reports.map((report) => {
     const snapshot =
@@ -403,6 +432,38 @@ export const getForumReportsQueueService = async (
       };
     }
 
+    if (report.targetType === "BLOOD_POST") {
+      const liveBlood = bloodPostById.get(report.targetId);
+      const resolvedBloodId =
+        liveBlood?.id ??
+        (typeof snapshot?.postId === "string" ? snapshot.postId : report.targetId);
+      const bloodTitle = liveBlood
+        ? `${formatBloodGroupSymbol(liveBlood.bloodGroup)} Needed — ${liveBlood.patientName}`
+        : null;
+      return {
+        ...report,
+        postId: resolvedBloodId,
+        responseId: null,
+        targetExists: Boolean(liveBlood),
+        targetLive: liveBlood
+          ? {
+              id: liveBlood.id,
+              postId: liveBlood.id,
+              title: bloodTitle,
+              postTitle: bloodTitle,
+              contentPreview: `${liveBlood.patientCondition} • ${liveBlood.location}`.slice(
+                0,
+                800,
+              ),
+              isResolved: liveBlood.isFulfilled,
+              isHiddenByModeration: liveBlood.isHiddenByModeration,
+              createdAt: liveBlood.createdAt,
+            }
+          : null,
+        uniquePendingReportCount,
+      };
+    }
+
     const liveResponse = responseById.get(report.targetId);
     const resolvedPostId =
       liveResponse?.postId ??
@@ -471,6 +532,9 @@ async function setTargetModerationVisibilityInTx(
     case "MEME_POST":
       await tx.meme.updateMany({ where: { id: targetId }, data });
       break;
+    case "BLOOD_POST":
+      await tx.bloodPost.updateMany({ where: { id: targetId }, data });
+      break;
     default:
       await tx.helpResponse.updateMany({ where: { id: targetId }, data });
       break;
@@ -486,6 +550,7 @@ export const resolveForumReportService = async (
   const nextStatus = payload.action === "DISMISS" ? "DISMISSED" : "ACTIONED";
   const adminNote = payload.adminNote ?? null;
   let shouldInvalidateUserCaches = false;
+  let shouldInvalidateBloodCounts = false;
   const lostFoundImagesToDelete: string[] = [];
   const marketplaceImagesToDelete: string[] = [];
   const memeImagesToDelete: string[] = [];
@@ -512,7 +577,7 @@ export const resolveForumReportService = async (
       throw new AppError("This content report has already been reviewed.", 409);
     }
 
-    // Lock Marketplace / Meme target row so admin moderation and concurrent report auto-hide serialize cleanly.
+    // Lock Marketplace / Meme / Blood target row so admin moderation and concurrent report actions serialize cleanly.
     if (report.targetType === "MARKETPLACE_POST") {
       await tx.$queryRaw`
         SELECT id FROM "marketplace_post" WHERE id = ${report.targetId} FOR UPDATE
@@ -525,6 +590,11 @@ export const resolveForumReportService = async (
       await tx.$queryRaw`
         SELECT id FROM "meme" WHERE id = ${report.targetId} FOR UPDATE
       `;
+    } else if (report.targetType === "BLOOD_POST") {
+      await tx.$queryRaw`
+        SELECT id FROM "BloodPost" WHERE id = ${report.targetId} FOR UPDATE
+      `;
+      shouldInvalidateBloodCounts = true;
     }
 
     if (payload.action === "RESTRICT_USER") {
@@ -699,6 +769,10 @@ export const resolveForumReportService = async (
             where: { id: report.targetId },
           });
         }
+      } else if (report.targetType === "BLOOD_POST") {
+        await tx.bloodPost.deleteMany({
+          where: { id: report.targetId },
+        });
       } else {
         await tx.helpResponse.deleteMany({ where: { id: report.targetId } });
       }
@@ -730,6 +804,10 @@ export const resolveForumReportService = async (
     appCache.delPattern(/^users:list/);
     appCache.delPattern(/^directory:students/);
     appCache.delPattern(/^directory:teachers/);
+  }
+
+  if (shouldInvalidateBloodCounts) {
+    appCache.del(BLOOD_GLOBAL_COUNTS_CACHE_KEY);
   }
 
   const updated = await prisma.contentReport.findUnique({

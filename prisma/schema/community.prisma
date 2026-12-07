@@ -14,6 +14,7 @@ enum UgcReportTargetType {
   MARKETPLACE_POST
   MARKETPLACE_COMMENT
   MEME_POST
+  BLOOD_POST
 }
 
 enum UgcReportReason {
@@ -123,29 +124,36 @@ model ContentReport {
 // ==============================
 
 model BloodPost {
-  id               String          @id @default(uuid())
-  authorId         String
-  patientName      String
-  patientCondition String
-  details          String?
-  bloodGroup       BloodGroup
-  bagsNeeded       Int             @default(1)
-  location         String
-  hospitalName     String?
-  hospitalAddress  String?
-  latitude         Float?
-  longitude        Float?
-  urgency          String
-  contactPhone     String
-  isFulfilled      Boolean         @default(false)
-  author           User            @relation(fields: [authorId], references: [id], onDelete: Cascade)
-  responses        BloodResponse[]
-  createdAt        DateTime        @default(now())
+  id                   String          @id @default(uuid())
+  authorId             String
+  patientName          String
+  patientCondition     String
+  details              String?
+  bloodGroup           BloodGroup
+  bagsNeeded           Int             @default(1)
+  location             String
+  hospitalName         String?
+  hospitalAddress      String?
+  latitude             Float?
+  longitude            Float?
+  urgency              String
+  contactPhone         String
+  isFulfilled          Boolean         @default(false)
+  isHiddenByModeration Boolean         @default(false)
+  hiddenAt             DateTime?
+  author               User            @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  responses            BloodResponse[]
+  createdAt            DateTime        @default(now())
 
   @@index([authorId])
+  @@index([authorId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([isFulfilled, createdAt(sort: Desc)])
   @@index([urgency, isFulfilled])
   @@index([bloodGroup])
+  @@index([isHiddenByModeration, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([isHiddenByModeration, isFulfilled, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([isHiddenByModeration, isFulfilled, urgency, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([isHiddenByModeration, bloodGroup, isFulfilled, createdAt(sort: Desc), id(sort: Desc)])
 }
 
 model BloodResponse {
@@ -160,5 +168,6 @@ model BloodResponse {
 
   @@unique([postId, responderId])
   @@index([postId])
+  @@index([postId, createdAt(sort: Asc), id(sort: Asc)])
   @@index([responderId])
 }

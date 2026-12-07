@@ -1,13 +1,16 @@
 import { Request, Response } from "express";
 import { catchAsync } from "../../utils/catchAsync";
 import * as bloodService from "./blood.service";
+import { GetBloodFeedQueryParams } from "./blood.schema";
 
 export const createBloodPost = catchAsync(
   async (req: Request, res: Response) => {
     const authorId = req.user.id;
+    const role = req.user.role;
     const newPost = await bloodService.createBloodPostService(
       authorId,
       req.body,
+      role,
     );
 
     res.status(201).json({
@@ -20,7 +23,9 @@ export const createBloodPost = catchAsync(
 
 export const getBloodFeed = catchAsync(async (req: Request, res: Response) => {
   const userId = req.user?.id;
-  const result = await bloodService.getBloodFeedService(req.query, userId);
+  const role = req.user?.role;
+  const query = req.query as unknown as GetBloodFeedQueryParams;
+  const result = await bloodService.getBloodFeedService(query, userId, role);
 
   res.status(200).json({
     success: true,
@@ -49,11 +54,13 @@ export const respondToBloodPost = catchAsync(
   async (req: Request, res: Response) => {
     const postId = req.params.id as string;
     const responderId = req.user.id;
+    const role = req.user.role;
 
     const response = await bloodService.respondToBloodPostService(
       postId,
       responderId,
       req.body,
+      role,
     );
 
     res.status(201).json({
@@ -95,6 +102,26 @@ export const deleteBloodPost = catchAsync(
     res.status(200).json({
       success: true,
       message: "Blood request deleted successfully.",
+    });
+  },
+);
+
+export const reportBloodPost = catchAsync(
+  async (req: Request, res: Response) => {
+    const postId = req.params.id as string;
+    const reporterId = req.user.id;
+
+    const result = await bloodService.reportBloodPostService(
+      postId,
+      reporterId,
+      req.body,
+    );
+
+    res.status(201).json({
+      success: true,
+      message:
+        "Report submitted. This blood request has been hidden from your feed for moderator review.",
+      data: result,
     });
   },
 );

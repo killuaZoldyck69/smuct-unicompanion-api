@@ -1,68 +1,141 @@
+import { BloodGroup, Prisma } from "../../../generated/prisma/client";
+import { appCache } from "../../lib/cache";
 import { AppError } from "../../utils/AppError";
-import { prisma } from "../../lib/prisma";
 import { createNotifications } from "../notification/notification.service";
+import {
+  BLOOD_GLOBAL_COUNTS_CACHE_KEY,
+  BLOOD_GLOBAL_COUNTS_TTL_SECONDS,
+  BLOOD_LIMITS,
+  evaluateBloodProfileCompleteness,
+  formatBloodGroupSymbol,
+  isBloodPostVisibleToViewer,
+  maskPhoneNumber,
+  normalizeBloodPagination,
+  sanitizeBloodPostForViewer,
+  truncateBloodNotificationLocation,
+} from "./blood.domain";
 import * as bloodRepository from "./blood.repository";
 import {
   CreateBloodPostPayload,
+  CreateBloodReportPayload,
+  GetBloodFeedQueryParams,
   RespondBloodPostPayload,
 } from "./blood.schema";
 
-export const createBloodPostService = async (
-  authorId: string,
-  data: CreateBloodPostPayload,
-) => {
-  const author = await bloodRepository.findUserById(authorId);
-  if (!author) {
+export { maskPhoneNumber };
+
+export const invalidateBloodGlobalCountsCache = (): void => {
+  appCache.del(BLOOD_GLOBAL_COUNTS_CACHE_KEY);
+};
+
+async function assertUserCanParticipateInBloodUgc(
+  userId: string,
+  actionLabel: string,
+  role?: string,
+) {
+  const user = await bloodRepository.findUserById(userId);
+  if (!user) {
     throw new AppError("User not found.", 404);
   }
 
-  const missingFields: string[] = [];
-  if (!author.phoneNumber || !author.phoneNumber.trim()) {
-    missingFields.push("phone number");
-  }
-  if (!author.bloodGroup) {
-    missingFields.push("blood group");
+  const effectiveRole = role ?? user.role;
+  if (effectiveRole !== "ADMIN" && !user.ugcTermsAcceptedAt) {
+    throw new AppError(
+      `Please accept the Community Guidelines before ${actionLabel}.`,
+      403,
+      "UGC_TERMS_REQUIRED",
+    );
   }
 
-  if (missingFields.length > 0) {
+  const profileCheck = evaluateBloodProfileCompleteness(user);
+  if (!profileCheck.valid) {
     throw new AppError(
-      `Profile incomplete: You must have both a phone number and blood group filled in your profile before submitting a blood request. Missing: ${missingFields.join(" and ")}.`,
+      `Profile incomplete: You must have both a phone number and blood group filled in your profile before ${actionLabel}. Missing: ${profileCheck.missingFields.join(" and ")}.`,
       400,
     );
   }
 
+  return user;
+}
+
+async function dispatchMatchingDonorNotifications(post: {
+  id: string;
+  authorId: string;
+  bloodGroup: BloodGroup;
+  location: string;
+}): Promise<void> {
+  try {
+    const bloodSymbol = formatBloodGroupSymbol(post.bloodGroup);
+    const locationPreview = truncateBloodNotificationLocation(post.location);
+    let cursorId: string | undefined;
+
+    while (true) {
+      const donors = await bloodRepository.findMatchingDonorBatch(
+        post.bloodGroup,
+        post.authorId,
+        cursorId,
+        BLOOD_LIMITS.donorBatchSize,
+      );
+
+      if (donors.length === 0) break;
+
+      await createNotifications(
+        donors.map(({ id }) => id),
+        {
+          type: "BLOOD_REQUEST",
+          title: "New blood request matching your group",
+          body: `${bloodSymbol} blood is needed at ${locationPreview}.`,
+          route: `/blood/${post.id}`,
+          dedupeKey: `blood-request:${post.id}`,
+        },
+      );
+
+      if (donors.length < BLOOD_LIMITS.donorBatchSize) break;
+      cursorId = donors[donors.length - 1]?.id;
+    }
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "blood.donor_notifications_failed",
+        postId: post.id,
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      }),
+    );
+  }
+}
+
+export const createBloodPostService = async (
+  authorId: string,
+  data: CreateBloodPostPayload,
+  role?: string,
+) => {
+  await assertUserCanParticipateInBloodUgc(
+    authorId,
+    "submitting a blood request",
+    role,
+  );
+
   const post = await bloodRepository.createBloodPost(authorId, data);
-  const donors = await prisma.user.findMany({
-    where: { id: { not: authorId }, bloodGroup: data.bloodGroup },
-    select: { id: true },
-  });
-  await createNotifications(donors.map(({ id }) => id), {
-    type: "BLOOD_REQUEST",
-    title: "New blood request matching your group",
-    body: `${post.bloodGroup} blood is needed at ${post.location}.`,
-    route: `/blood/${post.id}`,
-    dedupeKey: `blood-request:${post.id}`,
-  });
+  invalidateBloodGlobalCountsCache();
+
+  // Dispatch matching donor notifications post-commit without blocking or failing the 201 response.
+  void dispatchMatchingDonorNotifications(post);
+
   return post;
 };
 
 export const getBloodFeedService = async (
-  query?: {
-    page?: number | string;
-    limit?: number | string;
-    search?: string;
-    bloodGroup?: any;
-    urgency?: string;
-    isFulfilled?: string;
-    myPosts?: string;
-  },
+  query?: Partial<GetBloodFeedQueryParams>,
   userId?: string,
+  viewerRole?: string,
 ) => {
-  const page = Math.max(1, Number(query?.page) || 1);
-  const limit = Math.max(1, Math.min(100, Number(query?.limit) || 20));
-  const skip = (page - 1) * limit;
+  const { page, limit, skip } = normalizeBloodPagination(
+    query?.page,
+    query?.limit,
+  );
 
-  const where: any = {};
+  const where: Prisma.BloodPostWhereInput = {};
 
   if (query?.bloodGroup) {
     where.bloodGroup = query.bloodGroup;
@@ -76,8 +149,11 @@ export const getBloodFeedService = async (
     where.isFulfilled = query.isFulfilled === "true";
   }
 
-  if (query?.myPosts === "true" && userId) {
+  const isMyPosts = query?.myPosts === "true" && Boolean(userId);
+  if (isMyPosts && userId) {
     where.authorId = userId;
+  } else if (viewerRole !== "ADMIN") {
+    where.isHiddenByModeration = false;
   }
 
   const searchKeyword =
@@ -93,11 +169,29 @@ export const getBloodFeedService = async (
     ];
   }
 
-  const [posts, total, counts] = await Promise.all([
+  if (!isMyPosts && viewerRole !== "ADMIN" && userId) {
+    const reportedPostIds =
+      await bloodRepository.getViewerReportedBloodPostIds(userId);
+    if (reportedPostIds.size > 0) {
+      where.id = { notIn: [...reportedPostIds] };
+    }
+  }
+
+  const [posts, globalCounts, myPosts] = await Promise.all([
     bloodRepository.findBloodFeed(where, skip, limit),
-    bloodRepository.countBloodPosts(where),
-    bloodRepository.getBloodCounts(userId),
+    appCache.getOrSet(
+      BLOOD_GLOBAL_COUNTS_CACHE_KEY,
+      () => bloodRepository.getBloodGlobalCountsRaw(),
+      BLOOD_GLOBAL_COUNTS_TTL_SECONDS,
+    ),
+    bloodRepository.countMyBloodPosts(userId),
   ]);
+
+  const total =
+    page === 1 && posts.length < limit
+      ? posts.length
+      : await bloodRepository.countBloodPosts(where);
+  const totalPages = Math.ceil(total / limit);
 
   return {
     data: posts,
@@ -105,19 +199,14 @@ export const getBloodFeedService = async (
       page,
       limit,
       total,
-      totalPages: Math.ceil(total / limit),
-      counts,
+      totalPages,
+      hasMore: page < totalPages,
+      counts: {
+        ...globalCounts,
+        myPosts,
+      },
     },
   };
-};
-
-export const maskPhoneNumber = (phone?: string | null): string | null => {
-  if (!phone) return null;
-  const trimmed = phone.trim();
-  if (trimmed.length <= 5) return "***";
-  const start = trimmed.slice(0, 3);
-  const end = trimmed.slice(-3);
-  return `${start}****${end}`;
 };
 
 export const getBloodPostByIdService = async (
@@ -127,105 +216,66 @@ export const getBloodPostByIdService = async (
 ) => {
   const post = await bloodRepository.findBloodPostWithDetails(id);
 
-  if (!post) {
+  if (
+    !post ||
+    !isBloodPostVisibleToViewer(post, viewerUserId, viewerRole)
+  ) {
     throw new AppError("Blood request not found.", 404);
   }
 
-  // Privacy Protection: Mask volunteer phone numbers for third parties
-  // Only the blood post author, an ADMIN, or the volunteer themselves may view unmasked contact numbers.
-  const isAuthor = !!(viewerUserId && post.authorId === viewerUserId);
-  const isAdmin = viewerRole === "ADMIN";
+  if (
+    viewerUserId &&
+    viewerRole !== "ADMIN" &&
+    post.authorId !== viewerUserId
+  ) {
+    const hasReported = await bloodRepository.hasPendingBloodReportByUser(
+      id,
+      viewerUserId,
+    );
+    if (hasReported) {
+      throw new AppError("Blood request not found.", 404);
+    }
+  }
 
-  const sanitizedResponses = post.responses.map((response) => {
-    const isSelf = !!(viewerUserId && response.responderId === viewerUserId);
-    const canViewContact = isAuthor || isAdmin || isSelf;
-
-    return {
-      ...response,
-      responder: response.responder
-        ? {
-            ...response.responder,
-            phoneNumber: canViewContact
-              ? response.responder.phoneNumber
-              : maskPhoneNumber(response.responder.phoneNumber),
-            canContact: canViewContact,
-          }
-        : response.responder,
-    };
-  });
-
-  return {
-    ...post,
-    responses: sanitizedResponses,
-  };
+  return sanitizeBloodPostForViewer(post, viewerUserId, viewerRole);
 };
 
 export const respondToBloodPostService = async (
   postId: string,
   responderId: string,
   data: RespondBloodPostPayload,
+  role?: string,
 ) => {
-  const post = await bloodRepository.findBloodPostById(postId);
-
-  if (!post) {
-    throw new AppError("Blood request not found.", 404);
-  }
-
-  // Prevent volunteering for already fulfilled requests
-  if (post.isFulfilled) {
-    throw new AppError(
-      "This blood request has already been fulfilled. No more volunteers are needed.",
-      400,
-    );
-  }
-
-  // Prevent users from responding to their own requests
-  if (post.authorId === responderId) {
-    throw new AppError("You cannot volunteer for your own blood request.", 400);
-  }
-
-  const responder = await bloodRepository.findUserById(responderId);
-  if (!responder) {
-    throw new AppError("User not found.", 404);
-  }
-
-  const missingFields: string[] = [];
-  if (!responder.phoneNumber || !responder.phoneNumber.trim()) {
-    missingFields.push("phone number");
-  }
-  if (!responder.bloodGroup) {
-    missingFields.push("blood group");
-  }
-
-  if (missingFields.length > 0) {
-    throw new AppError(
-      `Profile incomplete: You must have both a phone number and blood group filled in your profile before volunteering. Missing: ${missingFields.join(" and ")}.`,
-      400,
-    );
-  }
-
-  // Prevent duplicate responses from the same user on the same post
-  const existingResponse = await bloodRepository.findBloodResponse(
-    postId,
+  await assertUserCanParticipateInBloodUgc(
     responderId,
+    "volunteering for a blood request",
+    role,
   );
 
-  if (existingResponse) {
-    throw new AppError("You have already responded to this request.", 409);
-  }
-
-  const response = await bloodRepository.createBloodResponse(
+  const { response, post } = await bloodRepository.createBloodResponseAtomic(
     postId,
     responderId,
     data.message,
   );
-  await createNotifications([post.authorId], {
+
+  const bloodSymbol = formatBloodGroupSymbol(post.bloodGroup);
+  void createNotifications([post.authorId], {
     type: "BLOOD_RESPONSE",
     title: "Someone responded to your blood request",
-    body: `A donor responded to your ${post.bloodGroup} blood request.`,
+    body: `A donor responded to your ${bloodSymbol} blood request.`,
     route: `/blood/${post.id}`,
     dedupeKey: `blood-response:${response.id}`,
+  }).catch((error) => {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "blood.response_notification_failed",
+        postId: post.id,
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      }),
+    );
   });
+
   return response;
 };
 
@@ -234,24 +284,15 @@ export const resolveBloodPostService = async (
   userId: string,
   role?: string,
 ) => {
-  const post = await bloodRepository.findBloodPostById(postId);
-
-  if (!post) {
-    throw new AppError("Blood request not found.", 404);
+  const { post, wasUpdated } = await bloodRepository.resolveBloodPostAtomic(
+    postId,
+    userId,
+    role,
+  );
+  if (wasUpdated) {
+    invalidateBloodGlobalCountsCache();
   }
-
-  if (post.authorId !== userId && role !== "ADMIN") {
-    throw new AppError(
-      "You do not have permission to mark this request as fulfilled.",
-      403,
-    );
-  }
-
-  if (post.isFulfilled) {
-    return post;
-  }
-
-  return await bloodRepository.updateBloodPostFulfilled(postId, true);
+  return post;
 };
 
 export const deleteBloodPostService = async (
@@ -259,18 +300,24 @@ export const deleteBloodPostService = async (
   userId: string,
   role?: string,
 ) => {
-  const post = await bloodRepository.findBloodPostById(postId);
+  const deleted = await bloodRepository.deleteBloodPostAtomic(
+    postId,
+    userId,
+    role,
+  );
+  invalidateBloodGlobalCountsCache();
+  return deleted;
+};
 
-  if (!post) {
-    throw new AppError("Blood request not found.", 404);
-  }
-
-  if (post.authorId !== userId && role !== "ADMIN") {
-    throw new AppError(
-      "You do not have permission to delete this request.",
-      403,
-    );
-  }
-
-  return await bloodRepository.deleteBloodPostById(postId);
+export const reportBloodPostService = async (
+  postId: string,
+  reporterId: string,
+  payload: CreateBloodReportPayload,
+) => {
+  return await bloodRepository.createBloodReportInDb({
+    reporterId,
+    postId,
+    reason: payload.reason,
+    details: payload.details,
+  });
 };
