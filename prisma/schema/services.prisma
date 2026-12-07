@@ -127,9 +127,9 @@ model BusSchedule {
 
 model Alumni {
   id                 String   @id @default(uuid())
-  studentId          String?
+  studentId          String?  @unique
   name               String
-  email              String?
+  email              String?  @unique
   phone              String?
   batch              String
   graduationYear     Int
@@ -145,8 +145,6 @@ model Alumni {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@index([department])
-  @@index([studentId])
-  @@index([email])
-  @@index([graduationYear(sort: Desc), createdAt(sort: Desc)])
+  @@index([department, graduationYear(sort: Desc), createdAt(sort: Desc), id(sort: Desc)])
+  @@index([graduationYear(sort: Desc), createdAt(sort: Desc), id(sort: Desc)])
 }

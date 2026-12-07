@@ -1,9 +1,13 @@
 import { Request, Response } from "express";
 import { catchAsync } from "../../utils/catchAsync";
+import { GetAlumniQuery } from "./alumni.schema";
 import * as alumniService from "./alumni.service";
 
 export const getAllAlumni = catchAsync(async (req: Request, res: Response) => {
-  const result = await alumniService.getAllAlumniService(req.query);
+  const result = await alumniService.getAllAlumniService(
+    req.query as Partial<GetAlumniQuery>,
+  );
+  res.setHeader("Cache-Control", "private, no-cache");
   res.status(200).json({
     success: true,
     data: result.data,
@@ -12,7 +16,10 @@ export const getAllAlumni = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const getAlumniById = catchAsync(async (req: Request, res: Response) => {
-  const alumni = await alumniService.getAlumniByIdService(req.params.id as string);
+  const alumni = await alumniService.getAlumniByIdService(
+    req.params.id as string,
+  );
+  res.setHeader("Cache-Control", "private, no-cache");
   res.status(200).json({
     success: true,
     data: alumni,
@@ -22,6 +29,7 @@ export const getAlumniById = catchAsync(async (req: Request, res: Response) => {
 export const getAlumniDepartments = catchAsync(
   async (_req: Request, res: Response) => {
     const departments = await alumniService.getAlumniDepartmentsService();
+    res.setHeader("Cache-Control", "private, no-cache");
     res.status(200).json({
       success: true,
       data: departments,

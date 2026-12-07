@@ -71,7 +71,7 @@ async function runAlumniTests() {
     assertEquals(parsedStringYear.data.body.graduationYear, 2024, "Coerced to 2024 numeric");
   }
 
-  // 4. Empty string tolerances for email and URLs
+  // 4. Empty string tolerances for email and URLs (normalized to null)
   console.log("  [4/9] Testing tolerance for empty email and empty URLs...");
   const emptyStringPayload = {
     ...minPayload,
@@ -81,6 +81,11 @@ async function runAlumniTests() {
   };
   const parsedEmpty = createAlumniSchema.safeParse({ body: emptyStringPayload });
   assert(parsedEmpty.success, "Empty email and URLs must not fail validation");
+  if (parsedEmpty.success) {
+    assertEquals(parsedEmpty.data.body.email, null, "Empty email normalizes to null");
+    assertEquals(parsedEmpty.data.body.linkedInUrl, null, "Empty LinkedIn URL normalizes to null");
+    assertEquals(parsedEmpty.data.body.personalWebsiteUrl, null, "Empty website URL normalizes to null");
+  }
 
   // 5. Missing required fields
   console.log("  [5/9] Testing rejection of missing required fields...");
@@ -144,11 +149,15 @@ async function runAlumniTests() {
     currentCompany: "Google",
     currentPosition: "Staff Engineer",
   };
-  const parsedUpdate = updateAlumniSchema.safeParse({ body: updatePayload });
+  const parsedUpdate = updateAlumniSchema.safeParse({
+    params: { id: "11111111-1111-4111-8111-111111111111" },
+    body: updatePayload,
+  });
   assert(parsedUpdate.success, "Partial update payload should pass");
   if (parsedUpdate.success) {
     assertEquals(parsedUpdate.data.body.currentCompany, "Google", "Company updated");
     assertEquals(parsedUpdate.data.body.name, undefined, "Name untouched");
+    assertEquals(parsedUpdate.data.body.skills, undefined, "Omitted skills must remain undefined");
   }
 
   console.log("\n✅ All 9 Campus Alumni Module Unit Tests Passed Successfully!\n");
