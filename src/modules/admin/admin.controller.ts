@@ -6,6 +6,7 @@ import * as systemDiagnosticsService from "./system-diagnostics.service";
 import {
   AdminCourseHubsQuery,
   AdminForumReportsQuery,
+  AdminSystemDiagnosticsQuery,
 } from "./admin.schema";
 
 export const getDashboardStats = catchAsync(
@@ -28,14 +29,12 @@ export const getDashboardStats = catchAsync(
 
 export const getSystemDiagnostics = catchAsync(
   async (req: Request, res: Response) => {
-    const refresh = req.query.refresh === "true";
+    const query = req.query as unknown as AdminSystemDiagnosticsQuery;
+    const refresh = query.refresh === true;
     const diagnostics =
       await systemDiagnosticsService.getSystemDiagnosticsService(refresh);
 
-    res.setHeader(
-      "Cache-Control",
-      "private, max-age=15, stale-while-revalidate=30",
-    );
+    res.setHeader("Cache-Control", "private, no-store");
 
     res.status(200).json({
       success: true,

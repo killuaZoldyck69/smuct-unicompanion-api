@@ -1,5 +1,18 @@
 import { z } from "zod";
 
+export const adminSystemDiagnosticsQuerySchema = z.object({
+  query: z.object({
+    refresh: z
+      .enum(["true", "false"])
+      .optional()
+      .transform((val) => val === "true"),
+  }),
+});
+
+export type AdminSystemDiagnosticsQuery = z.infer<
+  typeof adminSystemDiagnosticsQuerySchema
+>["query"];
+
 export const adminCourseHubsQuerySchema = z.object({
   query: z.object({
     search: z.string().trim().max(100).optional(),

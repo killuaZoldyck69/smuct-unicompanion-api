@@ -2,6 +2,7 @@ import { prisma } from "../lib/prisma";
 import { deleteImageFromCloudinary } from "../lib/cloudinary";
 import { appCache } from "../lib/cache";
 import { AppError } from "../utils/AppError";
+import { invalidateSystemDiagnosticsCache } from "../modules/admin/system-diagnostics.service";
 import {
   cleanupMarketplaceOrphanImages,
   cleanupLostFoundOrphanImages,
@@ -154,6 +155,8 @@ export async function cleanupStaleData(
       prisma.session,
       now,
     );
+
+    invalidateSystemDiagnosticsCache();
 
     return {
       unverifiedUsersDeleted,

@@ -3,9 +3,14 @@ import { requireAuth } from "../../middleware/auth.middleware";
 import { requireAdmin } from "../../middleware/role.middleware";
 import { validateRequest } from "../../middleware/validateRequest";
 import {
+  createUserKeyGenerator,
+  rateLimit,
+} from "../../middleware/rateLimit.middleware";
+import {
   adminCourseHubsQuerySchema,
   adminForumReportsQuerySchema,
   adminResolveReportSchema,
+  adminSystemDiagnosticsQuerySchema,
 } from "./admin.schema";
 import {
   getDashboardStats,
@@ -17,6 +22,17 @@ import {
 
 const router = Router();
 
+export const adminDiagnosticsLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 30,
+  keyGenerator: createUserKeyGenerator("admin-system-diagnostics"),
+  message: {
+    success: false,
+    message:
+      "Too many system diagnostics requests. Please wait a few minutes before refreshing.",
+  },
+});
+
 // GET /api/admin/dashboard-stats - Live aggregate dashboard metrics & activity feed (Admin Only)
 router.get("/dashboard-stats", requireAuth, requireAdmin, getDashboardStats);
 
@@ -25,6 +41,8 @@ router.get(
   "/system-diagnostics",
   requireAuth,
   requireAdmin,
+  adminDiagnosticsLimiter,
+  validateRequest(adminSystemDiagnosticsQuerySchema),
   getSystemDiagnostics,
 );
 
