@@ -59,8 +59,11 @@ model FieldBooking {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([userId])
-  @@index([status, bookingDate])
+  @@index([status, startTime, endTime])
+  @@index([userId, bookingDate(sort: Desc), startTime(sort: Desc), id(sort: Desc)])
+  @@index([userId, status, bookingDate(sort: Desc), startTime(sort: Desc), id(sort: Desc)])
+  @@index([bookingDate(sort: Desc), startTime(sort: Desc), id(sort: Desc)])
+  @@index([status, bookingDate(sort: Desc), startTime(sort: Desc), id(sort: Desc)])
 }
 
 model FieldSetting {
