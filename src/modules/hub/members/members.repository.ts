@@ -2,6 +2,7 @@ import { Prisma } from "../../../../generated/prisma/client";
 import { prisma } from "../../../lib/prisma";
 import { AppError } from "../../../utils/AppError";
 import { HubRole } from "../../../constants/enums";
+import { hubMemberUserSelect } from "../hub.repository";
 
 export const MAX_HUB_MEMBERS_LIST = 300;
 
@@ -209,35 +210,7 @@ export const findMembersByHubId = (hubId: string) =>
     take: MAX_HUB_MEMBERS_LIST,
     include: {
       user: {
-        select: {
-          id: true,
-          name: true,
-          image: true,
-          role: true,
-          googleDriveConnected: true,
-          email: true,
-          phoneNumber: true,
-          studentProfile: {
-            select: {
-              studentId: true,
-              department: true,
-              batch: true,
-              currentSemester: true,
-              section: true,
-              program: true,
-            },
-          },
-          teacherProfile: {
-            select: {
-              teacherId: true,
-              department: true,
-              designation: true,
-              faculty: true,
-              officeRoom: true,
-              consultationSlots: true,
-            },
-          },
-        },
+        select: hubMemberUserSelect,
       },
     },
   });

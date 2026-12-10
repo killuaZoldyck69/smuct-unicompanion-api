@@ -198,4 +198,67 @@ test("Batch 6 members hardening: student phone redaction, shared lock, inside-tx
 
   const hubServiceSrc = readApiFile("src/modules/hub/hub.service.ts");
   assert.ok(hubServiceSrc.includes("redactMemberPhoneNumbersForViewer("));
+
+  const hubRepoSrc = readApiFile("src/modules/hub/hub.repository.ts");
+  assert.match(hubRepoSrc, /googleDriveEmail:\s*true/);
+  assert.match(repoSrc, /hubMemberUserSelect/);
+});
+
+test("Google Drive email privacy redaction: self, TEACHER, CR, ADMIN see connected Drive email; peer students get null; disconnected gets null", () => {
+  const sampleMembers = [
+    {
+      userId: "t1",
+      role: "TEACHER",
+      user: {
+        id: "t1",
+        role: "TEACHER",
+        phoneNumber: "01711111111",
+        googleDriveConnected: true,
+        googleDriveEmail: "prof.personal@gmail.com",
+      },
+    },
+    {
+      userId: "s1",
+      role: "STUDENT",
+      user: {
+        id: "s1",
+        role: "STUDENT",
+        phoneNumber: "01822222222",
+        googleDriveConnected: true,
+        googleDriveEmail: "s1.drive@gmail.com",
+      },
+    },
+    {
+      userId: "s2",
+      role: "STUDENT",
+      user: {
+        id: "s2",
+        role: "STUDENT",
+        phoneNumber: "01933333333",
+        googleDriveConnected: false,
+        googleDriveEmail: "stale@gmail.com",
+      },
+    },
+  ];
+
+  // Student sees own Drive email, classmates and teacher Drive emails are redacted, connection flags remain
+  const studentView = redactMemberPhoneNumbersForViewer(sampleMembers, "STUDENT", "s1");
+  assert.equal(studentView[0].user?.googleDriveConnected, true);
+  assert.equal(studentView[0].user?.googleDriveEmail, null);
+  assert.equal(studentView[1].user?.googleDriveConnected, true);
+  assert.equal(studentView[1].user?.googleDriveEmail, "s1.drive@gmail.com");
+  assert.equal(studentView[2].user?.googleDriveConnected, false);
+  assert.equal(studentView[2].user?.googleDriveEmail, null);
+
+  // Cached source objects must not be mutated
+  assert.equal(sampleMembers[0].user?.googleDriveEmail, "prof.personal@gmail.com");
+  assert.equal(sampleMembers[2].user?.googleDriveEmail, "stale@gmail.com");
+
+  // Teacher, CR, and Admin see connected Drive emails, and null when disconnected
+  for (const privilegedRole of ["TEACHER", "CR", "ADMIN"] as const) {
+    const view = redactMemberPhoneNumbersForViewer(sampleMembers, privilegedRole, "viewer-1");
+    assert.equal(view[0].user?.googleDriveEmail, "prof.personal@gmail.com");
+    assert.equal(view[1].user?.googleDriveEmail, "s1.drive@gmail.com");
+    assert.equal(view[2].user?.googleDriveEmail, null);
+  }
 });

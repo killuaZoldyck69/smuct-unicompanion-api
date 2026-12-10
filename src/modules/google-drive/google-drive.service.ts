@@ -114,7 +114,7 @@ export async function createDriveAuthUrlService(
     redirect_uri: redirectUri,
     response_type: "code",
     access_type: "offline",
-    prompt: "consent",
+    prompt: "select_account consent",
     include_granted_scopes: "true",
     code_challenge: codeChallenge,
     code_challenge_method: "S256",
@@ -304,6 +304,9 @@ export async function handleDriveOAuthCallbackService(params: {
   const name = userInfo.name ?? existing?.googleDriveName ?? null;
   const avatarUrl = userInfo.picture ?? existing?.googleDriveAvatarUrl ?? null;
 
+  const previousEncryptedRefreshToken =
+    existing?.googleDriveRefreshTokenEnc ?? null;
+
   await driveRepo.saveUserDriveConnection(statePayload.userId, {
     email,
     name,
@@ -311,6 +314,13 @@ export async function handleDriveOAuthCallbackService(params: {
     encryptedRefreshToken,
   });
   appCache.delPattern(/^hub:/);
+
+  if (
+    previousEncryptedRefreshToken &&
+    previousEncryptedRefreshToken !== encryptedRefreshToken
+  ) {
+    void revokeEncryptedDriveTokenBestEffort(previousEncryptedRefreshToken);
+  }
 
   return {
     redirectUrl: appendHashParams(statePayload.returnUrl, {

@@ -135,6 +135,7 @@ test("createPkcePair and Batch 1 Drive OAuth hardening guards hold across servic
   assert.equal(driveServiceSrc.includes("gdrive:oauth:nonce:"), true);
   assert.equal(driveServiceSrc.includes("existing.isRestricted"), true);
   assert.equal(driveServiceSrc.includes("revokeEncryptedDriveTokenBestEffort"), true);
+  assert.equal(driveServiceSrc.includes('prompt: "select_account consent"'), true);
 
   const driveControllerSrc = fs.readFileSync(
     path.resolve(process.cwd(), "src/modules/google-drive/google-drive.controller.ts"),

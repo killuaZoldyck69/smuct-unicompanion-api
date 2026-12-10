@@ -15,12 +15,13 @@ import {
   getDhakaDayBoundsUtc,
 } from "./class-routine.domain";
 
-const hubMemberUserSelect = {
+export const hubMemberUserSelect = {
   id: true,
   name: true,
   image: true,
   role: true,
   googleDriveConnected: true,
+  googleDriveEmail: true,
   email: true,
   phoneNumber: true,
   studentProfile: {
