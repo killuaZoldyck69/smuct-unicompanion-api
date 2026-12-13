@@ -117,13 +117,30 @@ model PushToken {
 // BUS TRANSPORTATION
 // ==============================
 
+enum BusDirection {
+  TO_CAMPUS
+  FROM_CAMPUS
+}
+
 model BusSchedule {
-  id            String   @id @default(uuid())
-  route         String
-  busNumber     String
-  departureTime String
-  stops         String[]
-  createdAt     DateTime @default(now())
+  id               String       @id @default(uuid())
+  route            String
+  direction        BusDirection @default(TO_CAMPUS)
+  busNumber        String
+  departureTime    String
+  departureMinutes Int          @default(480)
+  stops            String[]
+  operatingDays    String[]     @default(["SUN", "MON", "TUE", "WED", "THU"])
+  driverName       String?
+  driverPhone      String?
+  notes            String?
+  isActive         Boolean      @default(true)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  @@index([isActive, direction, departureMinutes, id])
+  @@index([direction, departureMinutes, id])
+  @@index([departureMinutes, id])
 }
 
 // ==============================

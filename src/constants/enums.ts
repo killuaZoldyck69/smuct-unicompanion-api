@@ -15,6 +15,7 @@ import {
   ItemCondition,
   MarketplaceCategory,
   MemeReactionType,
+  BusDirection,
 } from "../../generated/prisma/enums";
 
 export {
@@ -34,6 +35,7 @@ export {
   ItemCondition,
   MarketplaceCategory,
   MemeReactionType,
+  BusDirection,
 };
 
 export const BLOOD_GROUP_VALUES = [
@@ -150,4 +152,9 @@ export const MARKETPLACE_CATEGORY_VALUES = [
   MarketplaceCategory.CLOTHING,
   MarketplaceCategory.MOBILE_ACCESSORIES,
   MarketplaceCategory.OTHER,
+] as const;
+
+export const BUS_DIRECTION_VALUES = [
+  BusDirection.TO_CAMPUS,
+  BusDirection.FROM_CAMPUS,
 ] as const;
