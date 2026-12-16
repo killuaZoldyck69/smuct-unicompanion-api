@@ -3,8 +3,11 @@ import { maskEmail, sendEmail } from "../lib/email";
 import { prisma } from "../lib/prisma";
 import {
   renderPasswordResetOtpEmail,
+  renderPasswordResetOtpText,
   renderTeacherWelcomeEmail,
+  renderTeacherWelcomeText,
   renderVerificationOtpEmail,
+  renderVerificationOtpText,
   type TeacherWelcomeEmailPayload,
 } from "./auth-email.templates";
 
@@ -12,8 +15,11 @@ export {
   DEVELOPER_CREDIT,
   UNICOMPANION_SPLASH_LOGO_URL,
   renderPasswordResetOtpEmail,
+  renderPasswordResetOtpText,
   renderTeacherWelcomeEmail,
+  renderTeacherWelcomeText,
   renderVerificationOtpEmail,
+  renderVerificationOtpText,
   type TeacherWelcomeEmailPayload,
 } from "./auth-email.templates";
 
@@ -136,6 +142,8 @@ export async function sendAuthVerificationOTP({
       to: normalizedEmail,
       subject: "Your SMUCT UniCompanion Verification Code 🚀",
       html: renderVerificationOtpEmail(otp),
+      text: renderVerificationOtpText(otp),
+      category: "auth",
     });
     if (delivered) {
       recordVerificationOtpDelivered(normalizedEmail);
@@ -147,6 +155,8 @@ export async function sendAuthVerificationOTP({
       to: normalizedEmail,
       subject: "Reset Your Password - SMUCT UniCompanion 🔒",
       html: renderPasswordResetOtpEmail(otp),
+      text: renderPasswordResetOtpText(otp),
+      category: "auth",
     });
   } else {
     console.warn(`[AuthEmail] Unhandled OTP email type: ${type} for ${masked}`);
@@ -154,24 +164,27 @@ export async function sendAuthVerificationOTP({
   }
 
   if (!delivered) {
-    throw new APIError("SERVICE_UNAVAILABLE", {
-      message:
-        "Unable to send verification email right now. Please try again shortly.",
-    });
+    const message =
+      type === "forget-password"
+        ? "Unable to send password reset email right now. Please try again shortly."
+        : "Unable to send verification email right now. Please try again shortly.";
+    throw new APIError("SERVICE_UNAVAILABLE", { message });
   }
 }
 
 export async function sendTeacherWelcomeEmail(
   data: TeacherWelcomeEmailPayload,
 ): Promise<boolean> {
-  const normalizedEmail = data.email.toLowerCase().trim();
+  const normalizedPayload: TeacherWelcomeEmailPayload = {
+    ...data,
+    email: data.email.toLowerCase().trim(),
+  };
 
   return sendEmail({
-    to: normalizedEmail,
+    to: normalizedPayload.email,
     subject: "Welcome to SMUCT UniCompanion - Faculty Account Credentials 🎓",
-    html: renderTeacherWelcomeEmail({
-      ...data,
-      email: normalizedEmail,
-    }),
+    html: renderTeacherWelcomeEmail(normalizedPayload),
+    text: renderTeacherWelcomeText(normalizedPayload),
+    category: "auth",
   });
 }

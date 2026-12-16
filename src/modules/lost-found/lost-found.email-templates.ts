@@ -1,21 +1,31 @@
 import { escapeHtml } from "../../utils/html";
-
-function sanitizeEmailSubjectPart(value: string): string {
-  return value.replace(/[\r\n\u0000-\u001F\u007F]+/g, " ").trim();
-}
+import { sanitizeEmailSubject } from "../../lib/email";
+import { renderBrandedEmailDocument } from "../../services/auth-email.templates";
 
 function wrapLostFoundEmailHtml(params: {
-  borderColor: string;
+  title: string;
+  badgeText: string;
   headingColor: string;
   heading: string;
   body: string;
 }): string {
-  return `
-    <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid ${params.borderColor}; border-radius: 12px;">
-      <h2 style="color: ${params.headingColor};">${params.heading}</h2>
-      ${params.body}
-    </div>
-  `;
+  return renderBrandedEmailDocument({
+    title: params.title,
+    badgeText: params.badgeText,
+    subtitleText: "Campus Lost & Found notifications",
+    securityNote:
+      "You received this notification from SMUCT UniCompanion Lost & Found. Review all item claims inside the mobile app.",
+    bodyHtml: `
+      <div>
+        <h2 style="color: ${params.headingColor}; font-size: 18px; font-weight: 700; margin: 0 0 12px;">
+          ${params.heading}
+        </h2>
+        <div style="color: #334155; font-size: 14px; line-height: 1.6;">
+          ${params.body}
+        </div>
+      </div>
+    `.trim(),
+  });
 }
 
 function buildContactCardHtml(params: {
@@ -32,8 +42,8 @@ function buildContactCardHtml(params: {
   const safePhone = params.phone ? escapeHtml(params.phone) : null;
 
   return `
-    <div style="background-color: ${params.bgColor}; padding: 16px; border-radius: 8px; margin: 16px 0; border: 1px solid ${params.borderColor};">
-      <h3 style="margin-top: 0; color: ${params.headingColor};">${params.heading}</h3>
+    <div style="background-color: ${params.bgColor}; padding: 16px; border-radius: 12px; margin: 16px 0; border: 1px solid ${params.borderColor};">
+      <h3 style="margin-top: 0; color: ${params.headingColor}; font-size: 14px;">${params.heading}</h3>
       <p style="margin: 4px 0;"><strong>Name:</strong> ${safeName}</p>
       <p style="margin: 4px 0;"><strong>Email:</strong> ${safeEmail}</p>
       ${safePhone ? `<p style="margin: 4px 0;"><strong>Phone:</strong> ${safePhone}</p>` : ""}
@@ -52,17 +62,28 @@ export function buildNewClaimEmail(params: {
   const safeTitle = escapeHtml(params.postTitle);
   const safeClaimantName = escapeHtml(params.claimantName);
   const safeMessage = escapeHtml(params.message);
+  const cleanTitle = sanitizeEmailSubject(params.postTitle);
 
   return {
-    subject: `New Claim Received: ${sanitizeEmailSubjectPart(params.postTitle)}`,
+    subject: `New Claim Received: ${cleanTitle}`,
+    text: [
+      `Hi ${params.authorName},`,
+      "",
+      `Someone has submitted a claim for your Lost & Found item "${params.postTitle}".`,
+      `Claimant: ${params.claimantName}`,
+      `Message: ${params.message}`,
+      "",
+      "Open the SMUCT UniCompanion app to review the submitted claim and verification proof.",
+    ].join("\n"),
     html: wrapLostFoundEmailHtml({
-      borderColor: "#eaeaea",
+      title: `New Claim Received: ${cleanTitle}`,
+      badgeText: "Lost & Found • New Claim",
       headingColor: "#0284c7",
       heading: "New Claim Received",
       body: `
         <p>Hi ${safeAuthorName},</p>
         <p>Someone has submitted a claim for your Lost &amp; Found item <strong>"${safeTitle}"</strong>.</p>
-        <div style="background-color: #f8fafc; padding: 14px; border-radius: 8px; margin: 16px 0;">
+        <div style="background-color: #f8fafc; padding: 14px; border-radius: 12px; border: 1px solid #cbd5e1; margin: 16px 0;">
           <p style="margin: 0; color: #475569;"><strong>Claimant:</strong> ${safeClaimantName}</p>
           <p style="margin: 8px 0 0 0; color: #475569;"><strong>Message:</strong> ${safeMessage}</p>
         </div>
@@ -79,11 +100,22 @@ export function buildHandoverClaimantEmail(params: {
   authorPhone: string | null;
 }) {
   const safeTitle = escapeHtml(params.postTitle);
+  const cleanTitle = sanitizeEmailSubject(params.postTitle);
 
   return {
-    subject: `Claim Accepted! Handover Details for: ${sanitizeEmailSubjectPart(params.postTitle)}`,
+    subject: `Claim Accepted! Handover Details for: ${cleanTitle}`,
+    text: [
+      `Congratulations! The owner has verified your claim for "${params.postTitle}".`,
+      "",
+      `Name: ${params.authorName}`,
+      `Email: ${params.authorEmail}`,
+      ...(params.authorPhone ? [`Phone: ${params.authorPhone}`] : []),
+      "",
+      "Safety tip: Always meet in a populated, public area on campus (such as the Central Library or Department Office) for item handovers.",
+    ].join("\n"),
     html: wrapLostFoundEmailHtml({
-      borderColor: "#10b981",
+      title: `Claim Accepted: ${cleanTitle}`,
+      badgeText: "Lost & Found • Claim Accepted",
       headingColor: "#10b981",
       heading: "Your Claim Was Accepted!",
       body: `
@@ -110,11 +142,22 @@ export function buildHandoverAuthorEmail(params: {
 }) {
   const safeTitle = escapeHtml(params.postTitle);
   const safeClaimantName = escapeHtml(params.claimantName);
+  const cleanTitle = sanitizeEmailSubject(params.postTitle);
 
   return {
-    subject: `Claim Finalized: Handover Details for ${sanitizeEmailSubjectPart(params.postTitle)}`,
+    subject: `Claim Finalized: Handover Details for ${cleanTitle}`,
+    text: [
+      `You have accepted ${params.claimantName}'s claim for "${params.postTitle}".`,
+      "",
+      `Name: ${params.claimantName}`,
+      `Email: ${params.claimantEmail}`,
+      ...(params.claimantPhone ? [`Phone: ${params.claimantPhone}`] : []),
+      "",
+      "Safety tip: Always meet in a populated, public area on campus (such as the Central Library or Department Office) for item handovers.",
+    ].join("\n"),
     html: wrapLostFoundEmailHtml({
-      borderColor: "#0284c7",
+      title: `Claim Finalized: ${cleanTitle}`,
+      badgeText: "Lost & Found • Handover",
       headingColor: "#0284c7",
       heading: "Claim Accepted & Post Resolved",
       body: `
@@ -139,11 +182,19 @@ export function buildClaimRejectedEmail(params: {
 }) {
   const safeClaimantName = escapeHtml(params.claimantName);
   const safeTitle = escapeHtml(params.postTitle);
+  const cleanTitle = sanitizeEmailSubject(params.postTitle);
 
   return {
-    subject: `Claim Update: ${sanitizeEmailSubjectPart(params.postTitle)}`,
+    subject: `Claim Update: ${cleanTitle}`,
+    text: [
+      `Hi ${params.claimantName},`,
+      "",
+      `The owner of "${params.postTitle}" has reviewed your claim and marked it as not verified.`,
+      "If you believe this was in error or you have additional proof, check the listing in the app.",
+    ].join("\n"),
     html: wrapLostFoundEmailHtml({
-      borderColor: "#ef4444",
+      title: `Claim Update: ${cleanTitle}`,
+      badgeText: "Lost & Found • Status Update",
       headingColor: "#ef4444",
       heading: "Claim Status Update",
       body: `

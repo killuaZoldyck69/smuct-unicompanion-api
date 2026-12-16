@@ -26,17 +26,32 @@ const { createAuthBodySizeGuard } = await import(
 const { mapStudentOnboardingConflictError } = await import(
   "../src/modules/student/student.service"
 );
-const { maskEmail } = await import("../src/lib/email");
+const {
+  maskEmail,
+  sanitizeEmailSubject,
+  htmlToPlainText,
+  consumeTransactionalEmailBudget,
+  resetTransactionalEmailBudget,
+} = await import("../src/lib/email");
 const {
   recordVerificationOtpDelivered,
   clearVerificationOtpDelivered,
   hasActiveVerificationOtpCooldown,
   renderVerificationOtpEmail,
+  renderVerificationOtpText,
   renderPasswordResetOtpEmail,
+  renderPasswordResetOtpText,
   renderTeacherWelcomeEmail,
+  renderTeacherWelcomeText,
   UNICOMPANION_SPLASH_LOGO_URL,
   DEVELOPER_CREDIT,
 } = await import("../src/services/auth-email.service");
+const {
+  buildNewClaimEmail,
+  buildHandoverClaimantEmail,
+  buildHandoverAuthorEmail,
+  buildClaimRejectedEmail,
+} = await import("../src/modules/lost-found/lost-found.email-templates");
 const {
   consumeIdentifierRateLimit,
   resetIdentifierRateLimitStore,
@@ -601,4 +616,89 @@ test("Auth hardening regressions: cross-site cookies, body limit, pool cap, DB i
     "utf8",
   );
   assert.match(userRepoSrc, /role\s*=\s*'ADMIN'.*FOR UPDATE/s);
+});
+
+test("Email consistency: plain-text fallbacks, subject sanitization, transactional quota cap, branded Lost & Found templates, and accurate reset failure copy", () => {
+  assert.equal(
+    sanitizeEmailSubject("Hello\r\nBcc: evil@example.com\nWorld"),
+    "Hello Bcc: evil@example.com World",
+  );
+
+  const plain = htmlToPlainText(
+    "<head><style>body{color:red}</style></head><div><p>Code &amp; &lt;123456&gt;</p><br/>Line 2</div>",
+  );
+  assert.equal(plain, "Code & <123456>\n\nLine 2");
+
+  resetTransactionalEmailBudget();
+  const day1 = new Date("2026-12-16T10:00:00.000Z");
+  const day2 = new Date("2026-12-17T00:00:01.000Z");
+  assert.equal(consumeTransactionalEmailBudget(day1, 2), true);
+  assert.equal(consumeTransactionalEmailBudget(day1, 2), true);
+  assert.equal(consumeTransactionalEmailBudget(day1, 2), false);
+  assert.equal(consumeTransactionalEmailBudget(day2, 2), true);
+  resetTransactionalEmailBudget();
+
+  assert.match(renderVerificationOtpText("649882"), /649882.*5 minutes/s);
+  assert.match(renderPasswordResetOtpText("123456"), /123456.*5 minutes/s);
+  assert.match(
+    renderTeacherWelcomeText({
+      name: "Dr. Rahman",
+      email: "teacher@smuct.ac.bd",
+      teacherId: "T-1002",
+      temporaryPassword: "TempPass#123",
+      designation: "Lecturer",
+      department: "CSE",
+      faculty: "FSIT",
+    }),
+    /T-1002.*TempPass#123/s,
+  );
+
+  for (const built of [
+    buildNewClaimEmail({
+      authorName: "Alice",
+      postTitle: "Wallet\r\nInject",
+      claimantName: "Bob",
+      message: "Found",
+    }),
+    buildHandoverClaimantEmail({
+      postTitle: "Keys",
+      authorName: "Alice",
+      authorEmail: "alice@smuct.ac.bd",
+      authorPhone: null,
+    }),
+    buildHandoverAuthorEmail({
+      postTitle: "Keys",
+      claimantName: "Bob",
+      claimantEmail: "bob@smuct.ac.bd",
+      claimantPhone: "01712345678",
+    }),
+    buildClaimRejectedEmail({
+      claimantName: "Bob",
+      postTitle: "Keys",
+    }),
+  ]) {
+    assert.ok(built.html.includes("<!DOCTYPE html>"));
+    assert.ok(built.html.includes(UNICOMPANION_SPLASH_LOGO_URL));
+    assert.ok(built.html.includes(DEVELOPER_CREDIT.name));
+    assert.ok(built.text.trim().length > 20);
+  }
+
+  const emailLibSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/lib/email.ts"),
+    "utf8",
+  );
+  assert.equal(emailLibSrc.includes("textContent"), true);
+  assert.equal(emailLibSrc.includes("errorData):"), false);
+
+  const authEmailSvcSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/services/auth-email.service.ts"),
+    "utf8",
+  );
+  assert.equal(
+    authEmailSvcSrc.includes(
+      "Unable to send password reset email right now. Please try again shortly.",
+    ),
+    true,
+  );
+  assert.match(authEmailSvcSrc, /category:\s*"auth"/);
 });
