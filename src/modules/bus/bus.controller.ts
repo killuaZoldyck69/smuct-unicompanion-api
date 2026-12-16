@@ -3,11 +3,12 @@ import { catchAsync } from "../../utils/catchAsync";
 import { GetBusRoutesQuery } from "./bus.schema";
 import * as busService from "./bus.service";
 
+const getRouteId = (req: Request): string => String(req.params.id);
+
 export const createBusRoute = catchAsync(
   async (req: Request, res: Response) => {
     const newBusRoute = await busService.createBusRouteService(req.body);
 
-    res.setHeader("Cache-Control", "no-store");
     res.status(201).json({
       success: true,
       message: "Bus route created successfully.",
@@ -22,7 +23,6 @@ export const getBusRoutes = catchAsync(async (req: Request, res: Response) => {
     req.user?.role,
   );
 
-  res.setHeader("Cache-Control", "private, no-cache");
   res.status(200).json({
     success: true,
     message: "Bus routes retrieved successfully.",
@@ -33,11 +33,10 @@ export const getBusRoutes = catchAsync(async (req: Request, res: Response) => {
 export const getBusRouteById = catchAsync(
   async (req: Request, res: Response) => {
     const busRoute = await busService.getBusRouteByIdService(
-      req.params.id as string,
+      getRouteId(req),
       req.user?.role,
     );
 
-    res.setHeader("Cache-Control", "private, no-cache");
     res.status(200).json({
       success: true,
       message: "Bus route retrieved successfully.",
@@ -49,11 +48,10 @@ export const getBusRouteById = catchAsync(
 export const updateBusRoute = catchAsync(
   async (req: Request, res: Response) => {
     const updatedBusRoute = await busService.updateBusRouteService(
-      req.params.id as string,
+      getRouteId(req),
       req.body,
     );
 
-    res.setHeader("Cache-Control", "no-store");
     res.status(200).json({
       success: true,
       message: "Bus route updated successfully.",
@@ -64,9 +62,8 @@ export const updateBusRoute = catchAsync(
 
 export const deleteBusRoute = catchAsync(
   async (req: Request, res: Response) => {
-    await busService.deleteBusRouteService(req.params.id as string);
+    await busService.deleteBusRouteService(getRouteId(req));
 
-    res.setHeader("Cache-Control", "no-store");
     res.status(200).json({
       success: true,
       message: "Bus route deleted successfully.",

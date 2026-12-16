@@ -1,10 +1,10 @@
 import { Prisma } from "../../../generated/prisma/client";
-import { BusDirection } from "../../constants/enums";
 import { appCache } from "../../lib/cache";
 import { AppError } from "../../utils/AppError";
 import {
   BUS_LIMITS,
   inferDirectionFromRoute,
+  isBusDirection,
   parseAndNormalizeDepartureTime,
   resolveBusListCacheKey,
 } from "./bus.domain";
@@ -32,10 +32,9 @@ export const getAllBusRoutesService = async (
 ) => {
   const includeInactive =
     viewerRole === "ADMIN" && Boolean(query.includeInactive);
-  const direction =
-    query.direction === "TO_CAMPUS" || query.direction === "FROM_CAMPUS"
-      ? (query.direction as BusDirection)
-      : undefined;
+  const direction = isBusDirection(query.direction)
+    ? query.direction
+    : undefined;
 
   const cacheKey = resolveBusListCacheKey({
     includeInactive,
@@ -44,11 +43,21 @@ export const getAllBusRoutesService = async (
 
   return appCache.getOrSet(
     cacheKey,
-    () =>
-      busRepository.findAllBusRoutes(
+    async () => {
+      const rows = await busRepository.findAllBusRoutes(
         { includeInactive, direction },
         BUS_LIMITS.maxRoutesList,
-      ),
+      );
+      return Object.freeze(
+        rows.map((row) =>
+          Object.freeze({
+            ...row,
+            stops: Object.freeze([...row.stops]),
+            operatingDays: Object.freeze([...row.operatingDays]),
+          }),
+        ),
+      );
+    },
     BUS_LIMITS.cacheTtlSeconds,
   );
 };
@@ -70,22 +79,24 @@ export const createBusRouteService = async (data: CreateBusPayload) => {
     throw new AppError("Invalid departure time.", 400);
   }
 
-  const direction = (data.direction ??
-    inferDirectionFromRoute(data.route)) as BusDirection;
+  const direction = data.direction ?? inferDirectionFromRoute(data.route);
 
-  const created = await busRepository.createBusRoute({
-    route: data.route,
-    direction,
-    busNumber: data.busNumber,
-    departureTime: parsedTime.formatted,
-    departureMinutes: parsedTime.minutes,
-    stops: data.stops,
-    operatingDays: data.operatingDays,
-    driverName: data.driverName ?? null,
-    driverPhone: data.driverPhone ?? null,
-    notes: data.notes ?? null,
-    isActive: data.isActive,
-  });
+  const created = await busRepository.createBusRouteWithinLimit(
+    {
+      route: data.route,
+      direction,
+      busNumber: data.busNumber,
+      departureTime: parsedTime.formatted,
+      departureMinutes: parsedTime.minutes,
+      stops: data.stops,
+      operatingDays: data.operatingDays,
+      driverName: data.driverName ?? null,
+      driverPhone: data.driverPhone ?? null,
+      notes: data.notes ?? null,
+      isActive: data.isActive,
+    },
+    BUS_LIMITS.maxRoutesList,
+  );
 
   invalidateBusCaches();
   return created;
@@ -93,45 +104,33 @@ export const createBusRouteService = async (data: CreateBusPayload) => {
 
 export const updateBusRouteService = async (
   id: string,
-  data: UpdateBusPayload,
+  data: Partial<UpdateBusPayload>,
 ) => {
-  const updateData: Prisma.BusScheduleUpdateInput = {};
+  const parsedTime =
+    data.departureTime !== undefined
+      ? parseAndNormalizeDepartureTime(data.departureTime)
+      : undefined;
+  if (data.departureTime !== undefined && !parsedTime) {
+    throw new AppError("Invalid departure time.", 400);
+  }
 
-  if (data.route !== undefined) {
-    updateData.route = data.route;
-  }
-  if (data.direction !== undefined) {
-    updateData.direction = data.direction as BusDirection;
-  }
-  if (data.busNumber !== undefined) {
-    updateData.busNumber = data.busNumber;
-  }
-  if (data.departureTime !== undefined) {
-    const parsedTime = parseAndNormalizeDepartureTime(data.departureTime);
-    if (!parsedTime) {
-      throw new AppError("Invalid departure time.", 400);
-    }
-    updateData.departureTime = parsedTime.formatted;
-    updateData.departureMinutes = parsedTime.minutes;
-  }
-  if (data.stops !== undefined) {
-    updateData.stops = data.stops;
-  }
-  if (data.operatingDays !== undefined) {
-    updateData.operatingDays = data.operatingDays;
-  }
-  if (data.driverName !== undefined) {
-    updateData.driverName = data.driverName;
-  }
-  if (data.driverPhone !== undefined) {
-    updateData.driverPhone = data.driverPhone;
-  }
-  if (data.notes !== undefined) {
-    updateData.notes = data.notes;
-  }
-  if (data.isActive !== undefined) {
-    updateData.isActive = data.isActive;
-  }
+  const updateData: Prisma.BusScheduleUpdateInput = {
+    ...(data.route !== undefined && { route: data.route }),
+    ...(data.direction !== undefined && { direction: data.direction }),
+    ...(data.busNumber !== undefined && { busNumber: data.busNumber }),
+    ...(parsedTime && {
+      departureTime: parsedTime.formatted,
+      departureMinutes: parsedTime.minutes,
+    }),
+    ...(data.stops !== undefined && { stops: data.stops }),
+    ...(data.operatingDays !== undefined && {
+      operatingDays: data.operatingDays,
+    }),
+    ...(data.driverName !== undefined && { driverName: data.driverName }),
+    ...(data.driverPhone !== undefined && { driverPhone: data.driverPhone }),
+    ...(data.notes !== undefined && { notes: data.notes }),
+    ...(data.isActive !== undefined && { isActive: data.isActive }),
+  };
 
   try {
     const updated = await busRepository.updateBusRouteById(id, updateData);

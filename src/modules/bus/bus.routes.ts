@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { NextFunction, Request, Response, Router } from "express";
 import { requireAuth } from "../../middleware/auth.middleware";
 import {
   createUserKeyGenerator,
@@ -41,7 +41,17 @@ export const busWriteLimiter = rateLimit({
   },
 });
 
+export const setBusNoStoreHeaders = (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): void => {
+  res.setHeader("Cache-Control", "private, no-store");
+  next();
+};
+
 const router = Router();
+router.use(setBusNoStoreHeaders);
 
 router.get(
   "/",

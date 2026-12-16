@@ -1,112 +1,123 @@
 import { z } from "zod";
+import { BUS_DIRECTION_VALUES } from "../../constants/enums";
 import {
   BUS_LIMITS,
   BUS_OPERATING_DAYS,
   DEFAULT_BUS_OPERATING_DAYS,
+  collapseBusSingleLineText,
   normalizeDriverPhone,
   normalizeOperatingDays,
   normalizeStopsList,
   parseAndNormalizeDepartureTime,
+  sanitizeBusMultilineText,
 } from "./bus.domain";
 
-const busDirectionSchema = z.enum(["TO_CAMPUS", "FROM_CAMPUS"]);
+const busDirectionSchema = z.enum(BUS_DIRECTION_VALUES);
+
+const sanitizedText = (
+  maxLength: number,
+  label: string,
+  sanitize: (value: string) => string = collapseBusSingleLineText,
+  emptyMessage?: string,
+) => {
+  const maxMessage = `${label} must be at most ${maxLength} characters.`;
+  const output = emptyMessage
+    ? z.string().min(1, emptyMessage).max(maxLength, maxMessage)
+    : z.string().max(maxLength, maxMessage);
+
+  // Pre-cap raw input at 2x maxLength to bound whitespace/control-char normalization work.
+  return z.string().max(maxLength * 2, maxMessage).transform(sanitize).pipe(output);
+};
+
+const optionalNullableText = (
+  maxLength: number,
+  label: string,
+  sanitize: (value: string) => string = collapseBusSingleLineText,
+) =>
+  sanitizedText(maxLength, label, sanitize)
+    .nullable()
+    .optional()
+    .transform((val) => (val === undefined ? undefined : val || null));
+
+const busNumberBase = sanitizedText(BUS_LIMITS.maxBusNumberLength, "Bus number");
 
 const stopsArraySchema = z
   .array(
-    z
-      .string()
-      .trim()
-      .min(1, "Stop name cannot be empty.")
-      .max(
-        BUS_LIMITS.maxStopLength,
-        `Each stop must be at most ${BUS_LIMITS.maxStopLength} characters.`,
-      ),
+    sanitizedText(
+      BUS_LIMITS.maxStopLength,
+      "Each stop",
+      collapseBusSingleLineText,
+      "Stop name cannot be empty.",
+    ),
   )
-  .transform((arr) => normalizeStopsList(arr))
+  .min(1, "At least one valid stop must be provided.")
+  .max(
+    BUS_LIMITS.maxStopsCount,
+    `At most ${BUS_LIMITS.maxStopsCount} stops are allowed per route.`,
+  )
+  .transform(normalizeStopsList)
   .refine((arr) => arr.length >= 1, {
     message: "At least one valid stop must be provided.",
-  })
-  .refine((arr) => arr.length <= BUS_LIMITS.maxStopsCount, {
-    message: `At most ${BUS_LIMITS.maxStopsCount} stops are allowed per route.`,
   });
 
 const operatingDaysSchema = z
   .array(z.enum(BUS_OPERATING_DAYS))
-  .transform((arr) => normalizeOperatingDays(arr))
-  .refine((arr) => arr.length >= 1, {
-    message: "At least one operating day must be selected.",
-  })
-  .refine((arr) => arr.length <= BUS_OPERATING_DAYS.length, {
-    message: "Invalid operating days selection.",
-  });
+  .min(1, "At least one operating day must be selected.")
+  .max(BUS_OPERATING_DAYS.length, "Invalid operating days selection.")
+  .transform(normalizeOperatingDays);
+
+const INVALID_TIME_MSG =
+  "Departure time must be a valid time like 07:30 AM or 14:30.";
 
 const departureTimeSchema = z
   .string()
+  .max(BUS_LIMITS.maxDepartureTimeInputLength, INVALID_TIME_MSG)
   .trim()
   .min(1, "Departure time is required.")
-  .refine((val) => parseAndNormalizeDepartureTime(val) !== null, {
-    message: "Departure time must be a valid time like 07:30 AM or 14:30.",
-  })
-  .transform((val) => parseAndNormalizeDepartureTime(val)!.formatted);
-
-const optionalNullableDriverNameSchema = z
-  .string()
-  .trim()
-  .max(
-    BUS_LIMITS.maxDriverNameLength,
-    `Driver name must be at most ${BUS_LIMITS.maxDriverNameLength} characters.`,
-  )
-  .nullable()
-  .optional()
-  .transform((val) => {
-    if (val === undefined) return undefined;
-    if (val === null || val === "") return null;
-    return val;
+  .transform((val, ctx) => {
+    const parsed = parseAndNormalizeDepartureTime(val);
+    if (!parsed) {
+      ctx.addIssue({ code: "custom", message: INVALID_TIME_MSG });
+      return z.NEVER;
+    }
+    return parsed.formatted;
   });
+
+const INVALID_PHONE_MSG =
+  "Driver phone must be a valid Bangladesh mobile number (e.g. 01712345678).";
 
 const optionalNullableDriverPhoneSchema = z
   .string()
+  .max(BUS_LIMITS.maxDriverPhoneInputLength, INVALID_PHONE_MSG)
   .nullable()
   .optional()
-  .refine(
-    (val) => {
-      if (val === undefined) return true;
-      return normalizeDriverPhone(val).valid;
-    },
-    {
-      message:
-        "Driver phone must be a valid Bangladesh mobile number (e.g. 01712345678).",
-    },
-  )
-  .transform((val) => {
+  .transform((val, ctx) => {
     if (val === undefined) return undefined;
-    return normalizeDriverPhone(val).value;
+    const normalized = normalizeDriverPhone(val);
+    if (!normalized.valid) {
+      ctx.addIssue({ code: "custom", message: INVALID_PHONE_MSG });
+      return z.NEVER;
+    }
+    return normalized.value;
   });
 
-const optionalNullableNotesSchema = z
-  .string()
-  .trim()
-  .max(
-    BUS_LIMITS.maxNotesLength,
-    `Notes must be at most ${BUS_LIMITS.maxNotesLength} characters.`,
-  )
-  .nullable()
-  .optional()
-  .transform((val) => {
-    if (val === undefined) return undefined;
-    if (val === null || val === "") return null;
-    return val;
-  });
+const driverNameField = optionalNullableText(
+  BUS_LIMITS.maxDriverNameLength,
+  "Driver name",
+);
+const notesField = optionalNullableText(
+  BUS_LIMITS.maxNotesLength,
+  "Notes",
+  sanitizeBusMultilineText,
+);
 
 export const busIdParamSchema = z.object({
-  params: z.object({
-    id: z.string().uuid("Invalid bus schedule ID."),
-  }),
+  params: z.object({ id: z.string().uuid("Invalid bus schedule ID.") }),
 });
 
 export const getBusRoutesQuerySchema = z.object({
   query: z.object({
-    direction: z.enum(["ALL", "TO_CAMPUS", "FROM_CAMPUS"]).optional(),
+    direction: z.enum(["ALL", ...BUS_DIRECTION_VALUES]).optional(),
     includeInactive: z
       .union([z.boolean(), z.enum(["true", "false"])])
       .optional()
@@ -116,73 +127,49 @@ export const getBusRoutesQuerySchema = z.object({
 
 export const createBusSchema = z.object({
   body: z.object({
-    route: z
-      .string()
-      .trim()
-      .min(1, "Route name is required.")
-      .max(
-        BUS_LIMITS.maxRouteLength,
-        `Route name must be at most ${BUS_LIMITS.maxRouteLength} characters.`,
-      ),
+    route: sanitizedText(
+      BUS_LIMITS.maxRouteLength,
+      "Route name",
+      collapseBusSingleLineText,
+      "Route name is required.",
+    ),
     direction: busDirectionSchema.optional(),
-    busNumber: z
-      .string()
-      .trim()
-      .max(
-        BUS_LIMITS.maxBusNumberLength,
-        `Bus number must be at most ${BUS_LIMITS.maxBusNumberLength} characters.`,
-      )
-      .optional()
-      .transform((val) => (!val ? "N/A" : val)),
+    busNumber: busNumberBase.optional().transform((val) => val || "N/A"),
     departureTime: departureTimeSchema,
     stops: stopsArraySchema,
     operatingDays: operatingDaysSchema
       .optional()
       .transform((val) => val ?? [...DEFAULT_BUS_OPERATING_DAYS]),
-    driverName: optionalNullableDriverNameSchema,
+    driverName: driverNameField,
     driverPhone: optionalNullableDriverPhoneSchema,
-    notes: optionalNullableNotesSchema,
+    notes: notesField,
     isActive: z.boolean().optional().default(true),
   }),
 });
 
 export const updateBusSchema = z.object({
-  params: z.object({
-    id: z.string().uuid("Invalid bus schedule ID."),
-  }),
+  params: busIdParamSchema.shape.params,
   body: z
     .object({
-      route: z
-        .string()
-        .trim()
-        .min(1, "Route name cannot be empty.")
-        .max(
-          BUS_LIMITS.maxRouteLength,
-          `Route name must be at most ${BUS_LIMITS.maxRouteLength} characters.`,
-        )
-        .optional(),
+      route: sanitizedText(
+        BUS_LIMITS.maxRouteLength,
+        "Route name",
+        collapseBusSingleLineText,
+        "Route name cannot be empty.",
+      ).optional(),
       direction: busDirectionSchema.optional(),
-      busNumber: z
-        .string()
-        .trim()
-        .max(
-          BUS_LIMITS.maxBusNumberLength,
-          `Bus number must be at most ${BUS_LIMITS.maxBusNumberLength} characters.`,
-        )
+      busNumber: busNumberBase
         .optional()
-        .transform((val) => {
-          if (val === undefined) return undefined;
-          return val === "" ? "N/A" : val;
-        }),
+        .transform((val) => (val === undefined ? undefined : val || "N/A")),
       departureTime: departureTimeSchema.optional(),
       stops: stopsArraySchema.optional(),
       operatingDays: operatingDaysSchema.optional(),
-      driverName: optionalNullableDriverNameSchema,
+      driverName: driverNameField,
       driverPhone: optionalNullableDriverPhoneSchema,
-      notes: optionalNullableNotesSchema,
+      notes: notesField,
       isActive: z.boolean().optional(),
     })
-    .refine((body) => Object.keys(body).length > 0, {
+    .refine((body) => Object.values(body).some((val) => val !== undefined), {
       message: "At least one field must be provided to update a bus route.",
     }),
 });

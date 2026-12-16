@@ -1,7 +1,8 @@
 import { Prisma } from "../../../generated/prisma/client";
 import { BusDirection } from "../../constants/enums";
 import { prisma } from "../../lib/prisma";
-import { BUS_LIMITS } from "./bus.domain";
+import { AppError } from "../../utils/AppError";
+import { BUS_LIMITS, BUS_SCHEDULE_CREATE_LOCK_KEY } from "./bus.domain";
 
 export const busScheduleSelect = {
   id: true,
@@ -20,10 +21,23 @@ export const busScheduleSelect = {
   updatedAt: true,
 } satisfies Prisma.BusScheduleSelect;
 
-export const createBusRoute = (data: Prisma.BusScheduleCreateInput) => {
-  return prisma.busSchedule.create({
-    data,
-    select: busScheduleSelect,
+export const createBusRouteWithinLimit = (
+  data: Prisma.BusScheduleCreateInput,
+  maxRoutes: number = BUS_LIMITS.maxRoutesList,
+) => {
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(CAST(${BUS_SCHEDULE_CREATE_LOCK_KEY} AS BIGINT))`;
+    const totalRoutes = await tx.busSchedule.count();
+    if (totalRoutes >= maxRoutes) {
+      throw new AppError(
+        `Maximum bus route limit (${maxRoutes}) reached. Delete unused routes before adding more.`,
+        409,
+      );
+    }
+    return tx.busSchedule.create({
+      data,
+      select: busScheduleSelect,
+    });
   });
 };
 

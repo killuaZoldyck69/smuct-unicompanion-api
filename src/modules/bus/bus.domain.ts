@@ -25,22 +25,42 @@ export const BUS_LIMITS = {
   maxStopsCount: 25,
   maxDriverNameLength: 80,
   maxNotesLength: 300,
+  maxDepartureTimeInputLength: 20,
+  maxDriverPhoneInputLength: 30,
   maxRoutesList: 100,
   cacheTtlSeconds: 120,
 } as const;
 
+export const BUS_SCHEDULE_CREATE_LOCK_KEY = 720_001;
+
 export type BusDirectionValue = "TO_CAMPUS" | "FROM_CAMPUS";
 
+const ASCII_CONTROL_REGEX = /[\u0000-\u001f\u007f]/g;
+const MULTILINE_CONTROL_REGEX = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 const DAY_ORDER_INDEX = new Map<string, number>(
   BUS_OPERATING_DAYS.map((day, idx) => [day, idx]),
 );
-
 const VALID_DAY_SET = new Set<string>(BUS_OPERATING_DAYS);
 
-/**
- * Parses 12-hour ("7:00 AM", "04:30 pm") or 24-hour ("07:00", "16:30") departure
- * strings into canonical zero-padded `"HH:MM AM/PM"` and minutes from midnight.
- */
+export function isBusDirection(value: unknown): value is BusDirectionValue {
+  return value === "TO_CAMPUS" || value === "FROM_CAMPUS";
+}
+
+export function isBusOperatingDay(value: string): value is BusOperatingDay {
+  return VALID_DAY_SET.has(value);
+}
+
+export function collapseBusSingleLineText(value: string): string {
+  return value.replace(ASCII_CONTROL_REGEX, " ").trim().replace(/\s+/g, " ");
+}
+
+export function sanitizeBusMultilineText(value: string): string {
+  return value
+    .replace(/\r\n?/g, "\n")
+    .replace(MULTILINE_CONTROL_REGEX, "")
+    .trim();
+}
+
 export function parseAndNormalizeDepartureTime(
   raw: string,
 ): { formatted: string; minutes: number } | null {
@@ -92,14 +112,10 @@ export function parseAndNormalizeDepartureTime(
   return null;
 }
 
-/**
- * Trims stops, collapses repeated internal whitespace, drops blanks, and removes
- * consecutive case-insensitive duplicates.
- */
 export function normalizeStopsList(stops: readonly string[]): string[] {
   const result: string[] = [];
   for (const raw of stops) {
-    const cleaned = raw.trim().replace(/\s+/g, " ");
+    const cleaned = collapseBusSingleLineText(raw);
     if (!cleaned) continue;
     const prev = result[result.length - 1];
     if (prev && prev.toLowerCase() === cleaned.toLowerCase()) {
@@ -110,17 +126,14 @@ export function normalizeStopsList(stops: readonly string[]): string[] {
   return result;
 }
 
-/**
- * Normalizes, deduplicates, and sorts operating days in canonical SUN..SAT order.
- */
 export function normalizeOperatingDays(
   days: readonly string[],
 ): BusOperatingDay[] {
   const seen = new Set<BusOperatingDay>();
   for (const raw of days) {
     const code = raw.trim().toUpperCase();
-    if (VALID_DAY_SET.has(code)) {
-      seen.add(code as BusOperatingDay);
+    if (isBusOperatingDay(code)) {
+      seen.add(code);
     }
   }
   return Array.from(seen).sort(
@@ -128,9 +141,6 @@ export function normalizeOperatingDays(
   );
 }
 
-/**
- * Validates and normalizes an optional Bangladesh driver mobile number to `+8801XXXXXXXXX`.
- */
 export function normalizeDriverPhone(
   raw?: string | null,
 ): { valid: boolean; value: string | null } {
@@ -155,11 +165,8 @@ export function normalizeDriverPhone(
   return { valid: false, value: null };
 }
 
-/**
- * Infers campus travel direction from legacy route naming conventions when omitted.
- */
 export function inferDirectionFromRoute(route: string): BusDirectionValue {
-  const lower = route.trim().toLowerCase();
+  const lower = collapseBusSingleLineText(route).toLowerCase();
   if (lower.startsWith("campus to") || lower.includes("from campus")) {
     return "FROM_CAMPUS";
   }

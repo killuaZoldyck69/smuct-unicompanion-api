@@ -138,9 +138,9 @@ model BusSchedule {
   createdAt        DateTime     @default(now())
   updatedAt        DateTime     @updatedAt
 
-  @@index([isActive, direction, departureMinutes, id])
-  @@index([direction, departureMinutes, id])
-  @@index([departureMinutes, id])
+  @@index([isActive, departureMinutes, route, id])
+  @@index([isActive, direction, departureMinutes, route, id])
+  @@index([departureMinutes, route, id])
 }
 
 // ==============================
