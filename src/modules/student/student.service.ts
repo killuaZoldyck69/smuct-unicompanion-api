@@ -133,13 +133,6 @@ export const onboardStudentService = async (
   return created;
 };
 
-export const updateProfileImageService = (
-  userId: string,
-  imageUrl: string,
-) => {
-  return studentRepository.updateStudentUserImage(userId, imageUrl);
-};
-
 export const getStudentProfileByUserId = (userId: string) => {
   return studentRepository.findStudentUserById(userId);
 };

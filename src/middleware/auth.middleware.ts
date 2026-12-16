@@ -25,6 +25,14 @@ declare global {
   }
 }
 
+function sendAuthError(res: Response, status: number, message: string): void {
+  res.status(status).json({
+    success: false,
+    message,
+    error: message,
+  });
+}
+
 export const requireAuth = async (
   req: Request,
   res: Response,
@@ -36,36 +44,25 @@ export const requireAuth = async (
     });
 
     if (!session || !session.user) {
-      const message = "Unauthorized. Please log in first.";
-      res.status(401).json({
-        success: false,
-        message,
-        error: message,
-      });
+      sendAuthError(res, 401, "Unauthorized. Please log in first.");
       return;
     }
 
-    // Defense-in-depth: Require verified email on all authenticated application routes
     if (!session.user.emailVerified) {
-      const message =
-        "Forbidden. Email verification is required before accessing this service.";
-      res.status(403).json({
-        success: false,
-        message,
-        error: message,
-      });
+      sendAuthError(
+        res,
+        403,
+        "Forbidden. Email verification is required before accessing this service.",
+      );
       return;
     }
 
-    // Defense-in-depth: Block restricted accounts from accessing any authenticated route
     if (session.user.isRestricted) {
-      const message =
-        "Forbidden. Your account has been restricted by an administrator.";
-      res.status(403).json({
-        success: false,
-        message,
-        error: message,
-      });
+      sendAuthError(
+        res,
+        403,
+        "Forbidden. Your account has been restricted by an administrator.",
+      );
       return;
     }
 
@@ -77,11 +74,10 @@ export const requireAuth = async (
       "[Auth Middleware Error]:",
       error instanceof Error ? error.message : "Unknown error",
     );
-    const message = "Internal server error during authentication validation.";
-    res.status(500).json({
-      success: false,
-      message,
-      error: message,
-    });
+    sendAuthError(
+      res,
+      500,
+      "Internal server error during authentication validation.",
+    );
   }
 };

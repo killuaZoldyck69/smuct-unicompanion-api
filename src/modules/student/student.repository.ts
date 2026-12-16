@@ -2,12 +2,6 @@ import { Prisma } from "../../../generated/prisma/client";
 import { prisma } from "../../lib/prisma";
 import { OnboardStudentPayload } from "./student.schema";
 
-export const findStudentProfileByUserId = (userId: string) => {
-  return prisma.studentProfile.findUnique({
-    where: { userId },
-  });
-};
-
 export const findStudentProfileByStudentId = (studentId: string) => {
   return prisma.studentProfile.findUnique({
     where: { studentId: studentId.trim() },
@@ -47,17 +41,6 @@ export const createStudentProfileWithRole = (
         isCR: false,
       },
     });
-  });
-};
-
-export const updateStudentUserImage = (
-  userId: string,
-  imageUrl: string,
-) => {
-  return prisma.user.update({
-    where: { id: userId },
-    data: { image: imageUrl },
-    select: { id: true, name: true, image: true },
   });
 };
 

@@ -26,9 +26,6 @@ function matchesAuthPath(cleanPath: string, suffix: string): boolean {
   return cleanPath === suffix || cleanPath.endsWith(suffix);
 }
 
-/**
- * Pure policy gate for Better Auth endpoints that must be blocked or restricted by payload type.
- */
 export function evaluateAuthPathPolicy(
   cleanPath: string,
   body?: Record<string, unknown>,
@@ -162,15 +159,12 @@ function enforcePerEmailRateLimit(
   }
 }
 
-/**
- * Enforces role lockdown and abandoned-account cleanup during public registration.
- */
-async function handleSignUpSecurity(body?: Record<string, any>): Promise<void> {
+async function handleSignUpSecurity(
+  body?: Record<string, unknown>,
+): Promise<void> {
   if (!body || typeof body !== "object") return;
 
-  // 1. PRIVILEGE ESCALATION DEFENSE:
-  // Public registrations are strictly assigned the STUDENT role.
-  // Administrative or Faculty roles can never be self-assigned via the public API.
+  // Lock public registration to STUDENT regardless of client-supplied role.
   body.role = "STUDENT";
 
   const email = body.email;
@@ -260,10 +254,6 @@ async function handleSignUpSecurity(body?: Record<string, any>): Promise<void> {
   });
 }
 
-/**
- * Validates password complexity requirements against institutional policy,
- * selecting strictly the field that Better Auth will persist for the route.
- */
 export function validatePasswordForAuthPath(
   cleanPath: string,
   body?: Record<string, unknown>,
@@ -293,11 +283,9 @@ export function validatePasswordForAuthPath(
   }
 }
 
-/**
- * Validates that an existing, verified account exists before dispatching a password reset OTP.
- * Prevents misleading success feedback and improves UX when an unregistered email is entered.
- */
-async function handlePasswordResetRequest(body?: Record<string, any>): Promise<void> {
+async function handlePasswordResetRequest(
+  body?: Record<string, unknown>,
+): Promise<void> {
   const email = body?.email;
   if (!email || typeof email !== "string") {
     throw new APIError("BAD_REQUEST", {
@@ -330,7 +318,7 @@ async function handlePasswordResetRequest(body?: Record<string, any>): Promise<v
 
   if (existingUser.isRestricted) {
     throw new APIError("FORBIDDEN", {
-      message: "Your account has been restricted by an administrator. Please contact support.",
+      message: RESTRICTED_ACCOUNT_MESSAGE,
     });
   }
 
@@ -341,10 +329,9 @@ async function handlePasswordResetRequest(body?: Record<string, any>): Promise<v
   }
 }
 
-/**
- * Validates account existence when requesting a verification OTP resend.
- */
-async function handleVerificationOtpRequest(body?: Record<string, any>): Promise<void> {
+async function handleVerificationOtpRequest(
+  body?: Record<string, unknown>,
+): Promise<void> {
   const email = body?.email;
   if (!email || typeof email !== "string") {
     throw new APIError("BAD_REQUEST", {
@@ -405,13 +392,10 @@ async function assertUserNotRestrictedByEmail(rawEmail: unknown): Promise<void> 
   }
 }
 
-/**
- * Centralized Better Auth Pre-Execution Security Middleware
- */
 export const authBeforeHook = createAuthMiddleware(async (ctx) => {
   const rawPath = ctx.path || "";
   const cleanPath = rawPath.split("?")[0].replace(/\/+$/, "");
-  const body = ctx.body as Record<string, any> | undefined;
+  const body = ctx.body as Record<string, unknown> | undefined;
 
   const policy = evaluateAuthPathPolicy(cleanPath, body);
   if (!policy.allowed) {
@@ -420,7 +404,7 @@ export const authBeforeHook = createAuthMiddleware(async (ctx) => {
     });
   }
 
-  // 0. Per-email rate limiting (API-8 & API-14): isolates individual accounts on shared campus NAT IPs
+  // Key per-email buckets separately from IP limits so shared campus NAT IPs do not cross-throttle students.
   const isOtpDispatchPath =
     matchesAuthPath(cleanPath, "/email-otp/send-verification-otp") ||
     matchesAuthPath(cleanPath, "/email-otp/request-password-reset") ||
@@ -454,12 +438,10 @@ export const authBeforeHook = createAuthMiddleware(async (ctx) => {
     );
   }
 
-  // 1. Registration security & duplicate profile checks
   if (matchesAuthPath(cleanPath, "/sign-up/email")) {
     await handleSignUpSecurity(body);
   }
 
-  // 2. Strict password validation for password creation and updates
   const isPasswordPath =
     matchesAuthPath(cleanPath, "/sign-up/email") ||
     matchesAuthPath(cleanPath, "/reset-password") ||
@@ -470,7 +452,6 @@ export const authBeforeHook = createAuthMiddleware(async (ctx) => {
     validatePasswordForAuthPath(cleanPath, body);
   }
 
-  // 3. Password reset request verification: ensure account exists before sending OTP
   const isPasswordResetRequest =
     matchesAuthPath(cleanPath, "/email-otp/request-password-reset") ||
     matchesAuthPath(cleanPath, "/forget-password/email-otp") ||
@@ -481,7 +462,6 @@ export const authBeforeHook = createAuthMiddleware(async (ctx) => {
     await handlePasswordResetRequest(body);
   }
 
-  // 4. Email verification OTP resend verification: ensure account exists and is unverified
   const isEmailVerificationOtpRequest =
     matchesAuthPath(cleanPath, "/email-otp/send-verification-otp") &&
     body?.type === "email-verification";
@@ -490,7 +470,6 @@ export const authBeforeHook = createAuthMiddleware(async (ctx) => {
     await handleVerificationOtpRequest(body);
   }
 
-  // 5. Restrict sign-in, OTP verification, and password reset completion for restricted accounts
   const isRestrictedCheckPath =
     matchesAuthPath(cleanPath, "/sign-in/email") ||
     matchesAuthPath(cleanPath, "/sign-in") ||

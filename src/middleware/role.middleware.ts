@@ -43,4 +43,3 @@ export const requireRole = (...allowedRoles: SystemRoleType[]) => {
 export const requireAdmin = requireRole("ADMIN");
 export const requireTeacher = requireRole("TEACHER");
 export const requireStudent = requireRole("STUDENT");
-export const requireStaff = requireRole("ADMIN", "TEACHER");
