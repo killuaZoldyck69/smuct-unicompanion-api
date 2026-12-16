@@ -1,4 +1,5 @@
 import { Prisma } from "../../../generated/prisma/client";
+import { verifyPassword } from "better-auth/crypto";
 import { AppError } from "../../utils/AppError";
 import * as userRepository from "./user.repository";
 import {
@@ -305,9 +306,32 @@ export function assertSelfDeletionAllowed(context: {
 }
 
 /**
- * Self-service PII deletion with keyed HMAC anti-churn guard and last-admin protection.
+ * Self-service PII deletion with password re-authentication, keyed HMAC anti-churn guard, and last-admin protection.
  */
-export const deleteMyAccountService = async (userId: string) => {
+export const deleteMyAccountService = async (
+  userId: string,
+  password: string,
+) => {
+  const credentialAccount =
+    await userRepository.findCredentialPasswordHashByUserId(userId);
+  if (!credentialAccount?.password) {
+    throw new AppError(
+      "Password verification is required before deleting your account.",
+      400,
+    );
+  }
+
+  const isPasswordValid = await verifyPassword({
+    hash: credentialAccount.password,
+    password,
+  });
+  if (!isPasswordValid) {
+    throw new AppError(
+      "Incorrect password. Please verify your current password and try again.",
+      400,
+    );
+  }
+
   const result = await userRepository.executeSelfAccountDeletionTx(
     userId,
     (user) => {
@@ -429,7 +453,9 @@ export const adminUpdateStudentProfileService = async (
   await assertStudentAccount(id);
 
   try {
-    return await studentService.updateStudentProfileData(id, payload);
+    return await studentService.updateStudentProfileData(id, payload, {
+      allowAdminFields: true,
+    });
   } catch (error: unknown) {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&

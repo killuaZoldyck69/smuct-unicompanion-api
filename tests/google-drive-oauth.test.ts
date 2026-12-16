@@ -38,7 +38,7 @@ test("encryptDriveToken and decryptDriveToken round-trip AES-256-GCM and reject 
   assert.throws(() => decryptDriveToken(tampered, TEST_SECRET));
 });
 
-test("signDriveOAuthState and verifyDriveOAuthState validate HMAC signatures and expiry", () => {
+test("signDriveOAuthState and verifyDriveOAuthState validate HMAC signatures, PKCE verifier, and expiry", () => {
   const now = 1_700_000_000_000;
   const state = signDriveOAuthState(
     {
@@ -46,6 +46,7 @@ test("signDriveOAuthState and verifyDriveOAuthState validate HMAC signatures and
       returnUrl: "smuct-unicompanion://oauth/google-drive",
       nonce: "abc123",
       exp: now + 60_000,
+      codeVerifierEnc: "v1:encrypted-pkce-verifier",
     },
     TEST_SECRET,
   );
@@ -53,6 +54,19 @@ test("signDriveOAuthState and verifyDriveOAuthState validate HMAC signatures and
   const valid = verifyDriveOAuthState(state, TEST_SECRET, now + 10_000);
   assert.equal(valid?.userId, "user-123");
   assert.equal(valid?.returnUrl, "smuct-unicompanion://oauth/google-drive");
+  assert.equal(valid?.codeVerifierEnc, "v1:encrypted-pkce-verifier");
+
+  const missingPkceState = signDriveOAuthState(
+    {
+      userId: "user-123",
+      returnUrl: "smuct-unicompanion://oauth/google-drive",
+      nonce: "abc123",
+      exp: now + 60_000,
+      codeVerifierEnc: "",
+    },
+    TEST_SECRET,
+  );
+  assert.equal(verifyDriveOAuthState(missingPkceState, TEST_SECRET, now), null);
 
   assert.equal(verifyDriveOAuthState(state, TEST_SECRET, now + 60_001), null);
   assert.equal(verifyDriveOAuthState(state, "other-secret", now), null);
@@ -106,6 +120,25 @@ test("isAllowedDriveReturnUrl permits APK, Expo Go LAN/tunnel, and configured we
     isAllowedDriveReturnUrl("https://user:pass@unicompanion.example.com/oauth/google-drive", opts),
     false,
   );
+
+  // Production guard: exp:// and http://localhost are rejected when allowDevUrls is false
+  const prodOpts = { ...opts, allowDevUrls: false };
+  assert.equal(
+    isAllowedDriveReturnUrl("smuct-unicompanion://oauth/google-drive", prodOpts),
+    true,
+  );
+  assert.equal(
+    isAllowedDriveReturnUrl("https://unicompanion.example.com/oauth/google-drive", prodOpts),
+    true,
+  );
+  assert.equal(
+    isAllowedDriveReturnUrl("exp://192.168.0.104:8081/--/oauth/google-drive", prodOpts),
+    false,
+  );
+  assert.equal(
+    isAllowedDriveReturnUrl("http://localhost:8081/oauth/google-drive", prodOpts),
+    false,
+  );
 });
 
 test("appendHashParams appends OAuth callback params without losing path or existing hash", () => {
@@ -134,8 +167,18 @@ test("createPkcePair and Batch 1 Drive OAuth hardening guards hold across servic
   assert.equal(driveServiceSrc.includes("code_verifier"), true);
   assert.equal(driveServiceSrc.includes("gdrive:oauth:nonce:"), true);
   assert.equal(driveServiceSrc.includes("existing.isRestricted"), true);
+  assert.equal(driveServiceSrc.includes("existing.emailVerified"), true);
+  assert.equal(driveServiceSrc.includes("consumeDriveOAuthNonce"), true);
+  assert.equal(driveServiceSrc.includes("error_description"), false);
   assert.equal(driveServiceSrc.includes("revokeEncryptedDriveTokenBestEffort"), true);
   assert.equal(driveServiceSrc.includes('prompt: "select_account consent"'), true);
+
+  const driveRepoSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/google-drive/google-drive.repository.ts"),
+    "utf8",
+  );
+  assert.equal(driveRepoSrc.includes("emailVerified: true"), true);
+  assert.equal(driveRepoSrc.includes("pg_advisory_xact_lock"), true);
 
   const driveControllerSrc = fs.readFileSync(
     path.resolve(process.cwd(), "src/modules/google-drive/google-drive.controller.ts"),

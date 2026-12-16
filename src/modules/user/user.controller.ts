@@ -58,7 +58,8 @@ export const restrictUser = catchAsync(async (req: Request, res: Response) => {
 export const deleteMyAccount = catchAsync(
   async (req: Request, res: Response) => {
     const userId = req.user.id;
-    const result = await userService.deleteMyAccountService(userId);
+    const { password } = req.body;
+    const result = await userService.deleteMyAccountService(userId, password);
 
     res.status(200).json({
       success: true,

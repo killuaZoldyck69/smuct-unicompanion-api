@@ -5,7 +5,7 @@ export interface DriveOAuthStatePayload {
   returnUrl: string;
   nonce: string;
   exp: number;
-  codeVerifierEnc?: string;
+  codeVerifierEnc: string;
 }
 
 export function createPkcePair(): {
@@ -129,6 +129,8 @@ export function verifyDriveOAuthState(
       !parsed.returnUrl.trim() ||
       typeof parsed.nonce !== "string" ||
       !parsed.nonce.trim() ||
+      typeof parsed.codeVerifierEnc !== "string" ||
+      !parsed.codeVerifierEnc.trim() ||
       typeof parsed.exp !== "number" ||
       !Number.isFinite(parsed.exp) ||
       parsed.exp <= nowMs
@@ -168,7 +170,11 @@ function isPrivateLanHost(hostname: string): boolean {
 
 export function isAllowedDriveReturnUrl(
   rawUrl: string,
-  options: { frontendUrl?: string; trustedOrigins?: string } = {},
+  options: {
+    frontendUrl?: string;
+    trustedOrigins?: string;
+    allowDevUrls?: boolean;
+  } = {},
 ): boolean {
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.length > 500) {
@@ -186,6 +192,8 @@ export function isAllowedDriveReturnUrl(
     return false;
   }
 
+  const allowDevUrls =
+    options.allowDevUrls ?? process.env.NODE_ENV !== "production";
   const normalizedPath = parsed.pathname.replace(/\/+$/, "") || "/";
   const protocol = parsed.protocol.toLowerCase();
   if (protocol === "smuct-unicompanion:") {
@@ -198,6 +206,7 @@ export function isAllowedDriveReturnUrl(
 
   if (protocol === "exp:" || protocol === "exps:") {
     return (
+      allowDevUrls &&
       isPrivateLanHost(parsed.hostname) &&
       (normalizedPath === "/--/oauth/google-drive" ||
         normalizedPath === "/oauth/google-drive")
@@ -210,6 +219,7 @@ export function isAllowedDriveReturnUrl(
     }
     const host = parsed.hostname.toLowerCase();
     if (
+      allowDevUrls &&
       protocol === "http:" &&
       (host === "localhost" || host === "127.0.0.1" || host === "[::1]")
     ) {

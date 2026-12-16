@@ -1,12 +1,17 @@
 import { auth } from "../lib/auth";
 import { prisma } from "../lib/prisma";
+import {
+  markPendingTeacherRegistration,
+  unmarkPendingTeacherRegistration,
+} from "../services/auth-email.service";
 
 async function seedFirstAdmin() {
   console.log("🌱 Starting SMUCT UniCompanion Admin Seeding Process...");
 
-  const adminEmail = process.env.SEED_ADMIN_EMAIL;
+  const rawEmail = process.env.SEED_ADMIN_EMAIL;
+  const adminEmail = rawEmail?.trim().toLowerCase();
   const adminPassword = process.env.SEED_ADMIN_PASSWORD;
-  const adminName = process.env.SEED_ADMIN_NAME || "System Administrator";
+  const adminName = (process.env.SEED_ADMIN_NAME || "System Administrator").trim();
 
   if (!adminEmail || !adminPassword) {
     throw new Error(
@@ -19,8 +24,10 @@ async function seedFirstAdmin() {
   }
 
   try {
-    const existingUser = await prisma.user.findUnique({
-      where: { email: adminEmail },
+    const existingUser = await prisma.user.findFirst({
+      where: {
+        email: { equals: adminEmail, mode: "insensitive" },
+      },
     });
 
     if (existingUser) {
@@ -28,17 +35,23 @@ async function seedFirstAdmin() {
       return;
     }
 
-    const newAdmin = await auth.api.signUpEmail({
-      body: {
-        email: adminEmail,
-        password: adminPassword,
-        name: adminName,
-      },
-    });
+    markPendingTeacherRegistration(adminEmail);
+    let newAdmin: Awaited<ReturnType<typeof auth.api.signUpEmail>>;
+    try {
+      newAdmin = await auth.api.signUpEmail({
+        body: {
+          email: adminEmail,
+          password: adminPassword,
+          name: adminName,
+        },
+      });
+    } finally {
+      unmarkPendingTeacherRegistration(adminEmail);
+    }
 
     await prisma.user.update({
       where: { id: newAdmin.user.id },
-      data: { role: "ADMIN" },
+      data: { role: "ADMIN", emailVerified: true },
     });
 
     console.log("✅ Successfully created the first Admin account!");

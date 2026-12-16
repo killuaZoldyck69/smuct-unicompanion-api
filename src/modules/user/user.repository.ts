@@ -287,16 +287,18 @@ export const executeSelfAccountDeletionTx = async (
       },
     });
 
-    const otherActiveAdminCount =
-      user?.role === "ADMIN"
-        ? await tx.user.count({
-            where: {
-              role: "ADMIN",
-              isRestricted: false,
-              id: { not: userId },
-            },
-          })
-        : 0;
+    let otherActiveAdminCount = 0;
+    if (user?.role === "ADMIN") {
+      // Serialize concurrent admin self-deletions under PostgreSQL READ COMMITTED.
+      const lockedAdmins = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "user"
+        WHERE role = 'ADMIN' AND "isRestricted" = false
+        FOR UPDATE
+      `;
+      otherActiveAdminCount = lockedAdmins.filter(
+        (row) => row.id !== userId,
+      ).length;
+    }
 
     assertAllowed({ user, otherActiveAdminCount });
     if (!user) {
@@ -371,4 +373,16 @@ export const acceptUserUgcTermsById = async (userId: string) => {
   });
 
   return await findUserUgcTermsById(userId);
+};
+
+export const findCredentialPasswordHashByUserId = async (userId: string) => {
+  return await prisma.account.findFirst({
+    where: {
+      userId,
+      providerId: "credential",
+    },
+    select: {
+      password: true,
+    },
+  });
 };

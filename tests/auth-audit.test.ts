@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { EventEmitter } from "node:events";
 import type { Request, Response } from "express";
 
 // Safe synthetic test defaults before importing config-dependent modules
@@ -12,7 +15,17 @@ process.env.BREVO_API_KEY ??= "test-brevo-key";
 process.env.EMAIL_FROM ??= "no-reply@example.com";
 process.env.NODE_ENV ??= "test";
 
-const { evaluateSignUpAccountCollision } = await import("../src/lib/auth-hooks");
+const {
+  evaluateSignUpAccountCollision,
+  evaluateAuthPathPolicy,
+  validatePasswordForAuthPath,
+} = await import("../src/lib/auth-hooks");
+const { createAuthBodySizeGuard } = await import(
+  "../src/middleware/auth-body-limit.middleware"
+);
+const { mapStudentOnboardingConflictError } = await import(
+  "../src/modules/student/student.service"
+);
 const { maskEmail } = await import("../src/lib/email");
 const {
   recordVerificationOtpDelivered,
@@ -295,4 +308,297 @@ test("Email templates include Splash Screen logo, 5-minute OTP validity, and Dev
   assert.ok(teacherHtml.includes(DEVELOPER_CREDIT.name));
   assert.ok(teacherHtml.includes(DEVELOPER_CREDIT.githubUrl));
   assert.ok(teacherHtml.includes(DEVELOPER_CREDIT.linkedInUrl));
+});
+
+test("evaluateAuthPathPolicy blocks /update-user, /sign-in/email-otp, /check-verification-otp, and unsupported OTP types", () => {
+  assert.deepEqual(evaluateAuthPathPolicy("/update-user"), {
+    allowed: false,
+    status: "FORBIDDEN",
+    message:
+      "Direct profile updates via auth endpoint are disabled. Use the profile API.",
+  });
+  assert.equal(evaluateAuthPathPolicy("/api/auth/update-user").allowed, false);
+  assert.equal(evaluateAuthPathPolicy("/sign-in/email-otp").allowed, false);
+  assert.equal(
+    evaluateAuthPathPolicy("/email-otp/check-verification-otp").allowed,
+    false,
+  );
+  assert.deepEqual(
+    evaluateAuthPathPolicy("/email-otp/send-verification-otp", {
+      type: "sign-in",
+    }),
+    {
+      allowed: false,
+      status: "BAD_REQUEST",
+      message: "Unsupported verification OTP type.",
+    },
+  );
+  assert.deepEqual(
+    evaluateAuthPathPolicy("/email-otp/send-verification-otp", {
+      type: "email-verification",
+    }),
+    { allowed: true },
+  );
+  assert.deepEqual(
+    evaluateAuthPathPolicy("/email-otp/send-verification-otp", {
+      type: "forget-password",
+    }),
+    { allowed: true },
+  );
+});
+
+test("Better Auth config, Express rate limiters, and notification routes enforce auth hardening", () => {
+  const authSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/lib/auth.ts"),
+    "utf8",
+  );
+  assert.match(authSrc, /rateLimit:\s*\{\s*enabled:\s*false/s);
+  assert.match(authSrc, /revokeSessionsOnPasswordReset:\s*true/);
+  assert.match(authSrc, /storeOTP:\s*"hashed"/);
+  assert.match(authSrc, /disableSignUp:\s*true/);
+  assert.match(authSrc, /phoneNumber:\s*\{[^}]*input:\s*false/);
+  assert.match(authSrc, /bloodGroup:\s*\{[^}]*input:\s*false/);
+
+  const appSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/app.ts"),
+    "utf8",
+  );
+  assert.ok(appSrc.includes('"/api/auth/forget-password"'));
+  assert.ok(appSrc.includes('"/api/auth/change-password"'));
+  assert.ok(appSrc.includes("changePasswordLimiter"));
+
+  const notifRoutesSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/notification/notification.routes.ts"),
+    "utf8",
+  );
+  assert.equal(notifRoutesSrc.includes("router.use(authenticatedUserLimiter)"), false);
+});
+
+test("validatePasswordForAuthPath blocks dual-field complexity bypass and requires target field", () => {
+  // Attacker sends strong `password` to trick hook while weak `newPassword` goes to Better Auth
+  assert.throws(
+    () =>
+      validatePasswordForAuthPath("/change-password", {
+        currentPassword: "OldPassword1!",
+        newPassword: "aaaaaaaa",
+        password: "ValidPassword1!",
+      }),
+    /Password must/i,
+  );
+  assert.throws(
+    () =>
+      validatePasswordForAuthPath("/reset-password", {
+        newPassword: "weak",
+        password: "ValidPassword1!",
+      }),
+    /Password must/i,
+  );
+  assert.throws(
+    () =>
+      validatePasswordForAuthPath("/change-password", {
+        password: "ValidPassword1!",
+      }),
+    /Password is required/i,
+  );
+  assert.doesNotThrow(() =>
+    validatePasswordForAuthPath("/change-password", {
+      currentPassword: "OldPassword1!",
+      newPassword: "ValidPassword1!",
+    }),
+  );
+
+  // Sign-up & email-otp reset read `password` strictly
+  assert.throws(
+    () =>
+      validatePasswordForAuthPath("/sign-up/email", {
+        password: "weak",
+        newPassword: "ValidPassword1!",
+      }),
+    /Password must/i,
+  );
+  assert.throws(
+    () =>
+      validatePasswordForAuthPath("/email-otp/reset-password", {
+        newPassword: "ValidPassword1!",
+      }),
+    /Password is required/i,
+  );
+  assert.throws(
+    () =>
+      validatePasswordForAuthPath("/api/auth/email-otp/reset-password", {
+        password: "weak",
+        newPassword: "ValidPassword1!",
+      }),
+    /Password must/i,
+  );
+  assert.doesNotThrow(() =>
+    validatePasswordForAuthPath("/email-otp/reset-password", {
+      password: "ValidPassword1!",
+    }),
+  );
+});
+
+test("createAuthBodySizeGuard rejects oversized Content-Length and chunked streams with 413", () => {
+  const guard = createAuthBodySizeGuard(64);
+
+  // GET passes immediately
+  {
+    const { res, getStatus } = createMockRes();
+    let nextCalled = false;
+    guard(
+      { method: "GET", headers: { "content-length": "999999" } } as unknown as Request,
+      res,
+      () => {
+        nextCalled = true;
+      },
+    );
+    assert.equal(nextCalled, true);
+    assert.equal(getStatus(), 200);
+  }
+
+  // POST with oversized Content-Length rejects immediately with 413
+  {
+    const { res, getStatus, getBody } = createMockRes();
+    let nextCalled = false;
+    guard(
+      { method: "POST", headers: { "content-length": "128" } } as unknown as Request,
+      res,
+      () => {
+        nextCalled = true;
+      },
+    );
+    assert.equal(nextCalled, false);
+    assert.equal(getStatus(), 413);
+    assert.equal((getBody() as { success?: boolean })?.success, false);
+  }
+
+  // Chunked POST exceeding limit returns 413 and destroys request stream
+  {
+    const reqEmitter = new EventEmitter() as EventEmitter & {
+      method: string;
+      headers: Record<string, string>;
+      readableFlowing: boolean | null;
+      pause: () => void;
+      destroy: () => void;
+      prependListener: EventEmitter["prependListener"];
+    };
+    reqEmitter.method = "POST";
+    reqEmitter.headers = { "transfer-encoding": "chunked" };
+    reqEmitter.readableFlowing = null;
+    let destroyed = false;
+    reqEmitter.pause = () => {
+      reqEmitter.readableFlowing = false;
+    };
+    reqEmitter.destroy = () => {
+      destroyed = true;
+    };
+
+    const resEmitter = new EventEmitter();
+    let statusCode = 200;
+    let payload: unknown = null;
+    const mockRes = Object.assign(resEmitter, {
+      headersSent: false,
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(body: unknown) {
+        this.headersSent = true;
+        payload = body;
+        return this;
+      },
+    }) as unknown as Response;
+
+    let nextCalled = false;
+    guard(reqEmitter as unknown as Request, mockRes, () => {
+      nextCalled = true;
+    });
+    assert.equal(nextCalled, true);
+    assert.equal(reqEmitter.readableFlowing, false);
+
+    reqEmitter.emit("data", Buffer.alloc(40));
+    assert.equal(statusCode, 200);
+    assert.equal(destroyed, false);
+
+    reqEmitter.emit("data", Buffer.alloc(40));
+    assert.equal(statusCode, 413);
+    assert.equal(destroyed, true);
+    assert.equal((payload as { success?: boolean })?.success, false);
+  }
+});
+
+test("mapStudentOnboardingConflictError distinguishes userId vs studentId P2002 targets", () => {
+  const userConflict = mapStudentOnboardingConflictError({
+    code: "P2002",
+    meta: { target: ["userId"] },
+  });
+  assert.equal(userConflict?.statusCode, 409);
+  assert.match(userConflict?.message || "", /already exists for this user/i);
+
+  const studentIdConflict = mapStudentOnboardingConflictError({
+    code: "P2002",
+    meta: {
+      driverAdapterError: {
+        cause: { constraint: { fields: ["studentId"] } },
+      },
+    },
+  });
+  assert.equal(studentIdConflict?.statusCode, 409);
+  assert.match(studentIdConflict?.message || "", /Student ID is already registered/i);
+
+  assert.equal(mapStudentOnboardingConflictError({ code: "P2025" }), null);
+});
+
+test("Auth hardening regressions: cross-site cookies, body limit, pool cap, DB indexes, and FOR UPDATE lock", () => {
+  const authSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/lib/auth.ts"),
+    "utf8",
+  );
+  assert.match(authSrc, /defaultCookieAttributes:/);
+  assert.match(authSrc, /sameSite:\s*isProd\s*\?\s*"none"\s*:\s*"lax"/);
+
+  const appSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/app.ts"),
+    "utf8",
+  );
+  assert.match(appSrc, /app\.all\("\/api\/auth\/\{\*any\}",\s*authBodySizeGuard,\s*toNodeHandler\(auth\)/);
+
+  const prismaSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/lib/prisma.ts"),
+    "utf8",
+  );
+  assert.match(prismaSrc, /max:\s*5/);
+  assert.match(prismaSrc, /idleTimeoutMillis:/);
+
+  const authSchemaSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "prisma/schema/auth.prisma"),
+    "utf8",
+  );
+  assert.match(authSchemaSrc, /@@index\(\[identifier,\s*expiresAt\]\)/);
+
+  const authHooksSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/lib/auth-hooks.ts"),
+    "utf8",
+  );
+  assert.equal(
+    authHooksSrc.includes("include: {\n        studentProfile: true"),
+    false,
+  );
+  assert.equal(authHooksSrc.includes("body.email = normalizedEmail;"), true);
+
+  const studentSvcSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/student/student.service.ts"),
+    "utf8",
+  );
+  assert.equal(
+    studentSvcSrc.includes("include: { studentProfile: true, teacherProfile: true }"),
+    false,
+  );
+  assert.equal(studentSvcSrc.includes('appCache.del("admin:dashboard-stats")'), true);
+
+  const userRepoSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/user/user.repository.ts"),
+    "utf8",
+  );
+  assert.match(userRepoSrc, /role\s*=\s*'ADMIN'.*FOR UPDATE/s);
 });

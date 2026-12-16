@@ -118,7 +118,7 @@ test("API notification routes, controllers, services & hub deep links enforce Ba
   assert.equal(UUID_PATTERN.test("../bad-id"), false);
 
   const routesSrc = readApiFile("src/modules/notification/notification.routes.ts");
-  assert.match(routesSrc, /router\.use\(authenticatedUserLimiter\)/);
+  assert.match(routesSrc, /router\.use\(requireAuth\)/);
   assert.match(routesSrc, /validateRequest\(getNotificationsQuerySchema\)/);
   assert.match(routesSrc, /validateRequest\(markNotificationReadSchema\)/);
   assert.match(routesSrc, /validateRequest\(registerPushTokenSchema\)/);

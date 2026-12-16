@@ -11,13 +11,65 @@ import {
   hashAccountIdentifier,
 } from "../../utils/account-deletion-guard";
 
+/**
+ * Maps Prisma P2002 unique-constraint violations during concurrent student onboarding
+ * to deterministic 409 messages expected by the mobile client.
+ */
+export function mapStudentOnboardingConflictError(
+  error: unknown,
+): AppError | null {
+  if (!error || typeof error !== "object") return null;
+  const errRecord = error as {
+    code?: unknown;
+    meta?: {
+      target?: unknown;
+      driverAdapterError?: {
+        cause?: {
+          constraint?: { fields?: unknown; index?: unknown };
+        };
+      };
+    };
+  };
+  if (errRecord.code !== "P2002") return null;
+
+  const candidateTargets: string[] = [];
+  const pushTarget = (value: unknown) => {
+    if (Array.isArray(value)) {
+      candidateTargets.push(...value.map(String));
+    } else if (value !== undefined && value !== null) {
+      candidateTargets.push(String(value));
+    }
+  };
+
+  pushTarget(errRecord.meta?.target);
+  pushTarget(errRecord.meta?.driverAdapterError?.cause?.constraint?.fields);
+  pushTarget(errRecord.meta?.driverAdapterError?.cause?.constraint?.index);
+
+  if (candidateTargets.some((field) => field.includes("userId"))) {
+    return new AppError("A student profile already exists for this user.", 409);
+  }
+  if (candidateTargets.some((field) => field.includes("studentId"))) {
+    return new AppError(
+      "This Student ID is already registered to another account.",
+      409,
+    );
+  }
+  return null;
+}
+
 export const onboardStudentService = async (
   userId: string,
   data: OnboardStudentPayload,
 ) => {
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    include: { studentProfile: true, teacherProfile: true },
+    select: {
+      id: true,
+      role: true,
+      emailVerified: true,
+      studentProfile: { select: { id: true } },
+      teacherProfile: { select: { id: true } },
+    },
   });
 
   if (!user) {
@@ -62,13 +114,21 @@ export const onboardStudentService = async (
     );
   }
 
-  const created = await studentRepository.createStudentProfileWithRole(
-    userId,
-    data,
-  );
+  let created;
+  try {
+    created = await studentRepository.createStudentProfileWithRole(
+      userId,
+      data,
+    );
+  } catch (error) {
+    const mapped = mapStudentOnboardingConflictError(error);
+    if (mapped) throw mapped;
+    throw error;
+  }
 
   appCache.delPattern(/^users:list/);
   appCache.delPattern(/^directory:students/);
+  appCache.del("admin:dashboard-stats");
 
   return created;
 };
@@ -87,6 +147,7 @@ export const getStudentProfileByUserId = (userId: string) => {
 export const updateStudentProfileData = async (
   userId: string,
   data: UpdateProfilePayload | AdminUpdateStudentProfilePayload,
+  options: { allowAdminFields?: boolean } = {},
 ) => {
   const userUpdateData: Prisma.UserUpdateInput = {};
   if (data.name) userUpdateData.name = data.name.trim();
@@ -96,12 +157,17 @@ export const updateStudentProfileData = async (
     userUpdateData.bloodGroup = data.bloodGroup || null;
 
   const profileUpdateData: Prisma.StudentProfileUpdateInput = {};
-  if ("studentId" in data && data.studentId !== undefined)
-    profileUpdateData.studentId = data.studentId.trim();
+  if (options.allowAdminFields) {
+    const adminData = data as AdminUpdateStudentProfilePayload;
+    if (adminData.studentId !== undefined)
+      profileUpdateData.studentId = adminData.studentId.trim();
+    if (adminData.department !== undefined)
+      profileUpdateData.department = adminData.department.trim();
+    if (adminData.isCR !== undefined)
+      profileUpdateData.isCR = Boolean(adminData.isCR);
+  }
   if (data.faculty !== undefined)
     profileUpdateData.faculty = data.faculty.trim();
-  if ("department" in data && data.department !== undefined)
-    profileUpdateData.department = data.department.trim();
   if (data.program !== undefined)
     profileUpdateData.program = data.program.trim();
   if (data.batch !== undefined) profileUpdateData.batch = data.batch.trim();
@@ -110,8 +176,6 @@ export const updateStudentProfileData = async (
   if (data.section !== undefined) profileUpdateData.section = data.section.trim();
   if (data.currentTerm !== undefined)
     profileUpdateData.currentTerm = data.currentTerm ? data.currentTerm.trim() : null;
-  if ("isCR" in data && data.isCR !== undefined)
-    profileUpdateData.isCR = Boolean(data.isCR);
   if (data.skills !== undefined)
     profileUpdateData.skills = Array.isArray(data.skills) ? data.skills : [];
   if (data.linkedInUrl !== undefined)

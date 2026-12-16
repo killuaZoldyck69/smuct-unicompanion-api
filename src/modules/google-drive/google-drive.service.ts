@@ -27,7 +27,6 @@ interface GoogleTokenResponse {
   expires_in?: number;
   refresh_token?: string;
   error?: string;
-  error_description?: string;
 }
 
 interface GoogleUserInfoResponse {
@@ -84,11 +83,15 @@ export async function createDriveAuthUrlService(
   returnUrl: string,
 ): Promise<{ authUrl: string; redirectUri: string }> {
   const { clientId, redirectUri } = requireGoogleOAuthConfig();
+  const allowDevUrls =
+    envConfig.NODE_ENV !== "production" ||
+    envConfig.ALLOW_DEV_DRIVE_REDIRECTS === "true";
 
   if (
     !isAllowedDriveReturnUrl(returnUrl, {
       frontendUrl: envConfig.FRONTEND_URL,
       trustedOrigins: envConfig.TRUSTED_ORIGINS,
+      allowDevUrls,
     })
   ) {
     throw new AppError("Invalid Google Drive return URL.", 400);
@@ -164,10 +167,15 @@ export async function handleDriveOAuthCallbackService(params: {
     };
   }
 
+  const allowDevUrls =
+    envConfig.NODE_ENV !== "production" ||
+    envConfig.ALLOW_DEV_DRIVE_REDIRECTS === "true";
+
   if (
     !isAllowedDriveReturnUrl(statePayload.returnUrl, {
       frontendUrl: envConfig.FRONTEND_URL,
       trustedOrigins: envConfig.TRUSTED_ORIGINS,
+      allowDevUrls,
     })
   ) {
     return {
@@ -184,6 +192,17 @@ export async function handleDriveOAuthCallbackService(params: {
         "This Google Drive authorization link has already been used. Please return to the app and try again.",
     };
   }
+  const nonceAccepted = await driveRepo.consumeDriveOAuthNonce(
+    nonceKey,
+    new Date(Math.max(statePayload.exp, Date.now() + 60_000)),
+  );
+  if (!nonceAccepted) {
+    return {
+      redirectUrl: null,
+      errorMessage:
+        "This Google Drive authorization link has already been used. Please return to the app and try again.",
+    };
+  }
   const ttlSeconds = Math.max(
     60,
     Math.ceil((statePayload.exp - Date.now()) / 1000),
@@ -191,18 +210,18 @@ export async function handleDriveOAuthCallbackService(params: {
   appCache.set(nonceKey, true, ttlSeconds);
 
   if (params.error || !params.code) {
+    const isCancelled = params.error === "access_denied" || !params.code;
     return {
       redirectUrl: appendHashParams(statePayload.returnUrl, {
-        drive_error:
-          params.errorDescription ||
-          params.error ||
-          "Authorization was cancelled.",
+        drive_error: isCancelled
+          ? "Google Drive authorization was cancelled."
+          : "Google Drive authorization could not be completed.",
       }),
     };
   }
 
   const existing = await driveRepo.getUserDriveCredentials(statePayload.userId);
-  if (!existing || existing.isRestricted) {
+  if (!existing || existing.isRestricted || !existing.emailVerified) {
     return {
       redirectUrl: appendHashParams(statePayload.returnUrl, {
         drive_error:
@@ -211,32 +230,27 @@ export async function handleDriveOAuthCallbackService(params: {
     };
   }
 
-  let codeVerifier: string | undefined;
-  if (statePayload.codeVerifierEnc) {
-    try {
-      codeVerifier = decryptDriveToken(
-        statePayload.codeVerifierEnc,
-        envConfig.BETTER_AUTH_SECRET,
-      );
-    } catch {
-      return {
-        redirectUrl: null,
-        errorMessage:
-          "Google Drive authorization state is invalid. Please try connecting again.",
-      };
-    }
+  let codeVerifier: string;
+  try {
+    codeVerifier = decryptDriveToken(
+      statePayload.codeVerifierEnc,
+      envConfig.BETTER_AUTH_SECRET,
+    );
+  } catch {
+    return {
+      redirectUrl: null,
+      errorMessage:
+        "Google Drive authorization state is invalid. Please try connecting again.",
+    };
   }
 
   let config: ReturnType<typeof requireGoogleOAuthConfig>;
   try {
     config = requireGoogleOAuthConfig();
-  } catch (err) {
+  } catch {
     return {
       redirectUrl: appendHashParams(statePayload.returnUrl, {
-        drive_error:
-          err instanceof Error
-            ? err.message
-            : "Google Drive OAuth is not configured on the server.",
+        drive_error: "Google Drive integration is temporarily unavailable.",
       }),
     };
   }
@@ -252,17 +266,19 @@ export async function handleDriveOAuthCallbackService(params: {
         client_secret: config.clientSecret,
         redirect_uri: config.redirectUri,
         grant_type: "authorization_code",
-        ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
+        code_verifier: codeVerifier,
       }).toString(),
     });
     tokenData = (await tokenRes.json()) as GoogleTokenResponse;
     if (!tokenRes.ok || !tokenData.access_token) {
+      console.error("[GoogleDrive] Token exchange failed", {
+        status: tokenRes.status,
+        errorCode: tokenData.error ?? "unknown",
+      });
       return {
         redirectUrl: appendHashParams(statePayload.returnUrl, {
           drive_error:
-            tokenData.error_description ||
-            tokenData.error ||
-            "Could not exchange authorization code with Google.",
+            "Could not complete Google Drive authorization. Please try again.",
         }),
       };
     }
@@ -390,9 +406,13 @@ export async function mintFreshDriveAccessTokenService(userId: string) {
       appCache.delPattern(/^hub:/);
       return { connected: false as const, revoked: true };
     }
+    console.error("[GoogleDrive] Token refresh failed", {
+      userId,
+      status: res.status,
+      errorCode: data.error ?? "unknown",
+    });
     throw new AppError(
-      data.error_description ||
-        "Could not refresh Google Drive access token. Please try again.",
+      "Could not refresh Google Drive access token. Please try again.",
       502,
     );
   }

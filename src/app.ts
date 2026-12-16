@@ -36,11 +36,14 @@ import {
 import { prisma } from "./lib/prisma";
 import { AppError } from "./utils/AppError";
 import { runAcademicReminderPassLocked } from "./services/academic-reminder.service";
+import { requireAuth } from "./middleware/auth.middleware";
+import { authBodySizeGuard } from "./middleware/auth-body-limit.middleware";
 import {
   globalLimiter,
   authLimiter,
   authActionLimiter,
   otpEmailLimiter,
+  changePasswordLimiter,
 } from "./middleware/rateLimit.middleware";
 
 function timingSafeSecretEqual(provided: string, expected: string): boolean {
@@ -172,11 +175,12 @@ app.use(
     "/api/auth/email-otp/send-verification-otp",
     "/api/auth/email-otp/request-password-reset",
     "/api/auth/forget-password/email-otp",
+    "/api/auth/forget-password",
   ],
   otpEmailLimiter,
 );
 
-// 2. Auth Actions Limiter for Login, Register, Verify OTP & Reset Password
+// 2. Auth Actions Limiter for Login, Register, Verify OTP, Reset Password & Change Password
 // (Note: /api/students/onboard is rate-limited per authenticated user by onboardLimiter in student.routes.ts)
 app.use(
   [
@@ -184,6 +188,9 @@ app.use(
     "/api/auth/sign-up/email",
     "/api/auth/email-otp/verify-email",
     "/api/auth/email-otp/reset-password",
+    "/api/auth/email-otp/check-verification-otp",
+    "/api/auth/sign-in/email-otp",
+    "/api/auth/change-password",
   ],
   authActionLimiter,
 );
@@ -191,10 +198,13 @@ app.use(
 // 3. Baseline Limiter for General Auth Routes (sessions, tokens, sign-out)
 app.use("/api/auth", authLimiter);
 
-// 4. Global API Rate Limiter
+// 4. Verified session + per-user brute-force guard for password change before Better Auth handler
+app.post("/api/auth/change-password", requireAuth, changePasswordLimiter);
+
+// 5. Global API Rate Limiter
 app.use("/api", globalLimiter);
 
-app.all("/api/auth/{*any}", toNodeHandler(auth));
+app.all("/api/auth/{*any}", authBodySizeGuard, toNodeHandler(auth));
 
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));

@@ -163,13 +163,27 @@ test("Avatar image URL validation rejects unsafe/private URLs and accepts public
   );
 });
 
-test("deleteMyAccountSchema requires exact DELETE confirmation string", () => {
+test("deleteMyAccountSchema requires exact DELETE confirmation string and current password", () => {
   assert.equal(
-    deleteMyAccountSchema.safeParse({ body: { confirmation: "DELETE" } }).success,
+    deleteMyAccountSchema.safeParse({
+      body: { confirmation: "DELETE", password: "ValidPass123!" },
+    }).success,
     true,
   );
   assert.equal(
-    deleteMyAccountSchema.safeParse({ body: { confirmation: "delete" } }).success,
+    deleteMyAccountSchema.safeParse({
+      body: { confirmation: "DELETE", password: "" },
+    }).success,
+    false,
+  );
+  assert.equal(
+    deleteMyAccountSchema.safeParse({ body: { confirmation: "DELETE" } }).success,
+    false,
+  );
+  assert.equal(
+    deleteMyAccountSchema.safeParse({
+      body: { confirmation: "delete", password: "ValidPass123!" },
+    }).success,
     false,
   );
   assert.equal(deleteMyAccountSchema.safeParse({ body: {} }).success, false);

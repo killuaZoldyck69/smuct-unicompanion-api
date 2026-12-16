@@ -6,12 +6,71 @@ import {
   evaluateDeletionGuardBlock,
   hashAccountIdentifier,
 } from "../utils/account-deletion-guard";
-import { hasActiveVerificationOtpCooldown } from "../services/auth-email.service";
+import {
+  hasActiveVerificationOtpCooldown,
+  isPendingTeacherRegistration,
+} from "../services/auth-email.service";
 import { consumeIdentifierRateLimit } from "../middleware/rateLimit.middleware";
 
 const AUTH_RATE_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const EMAIL_OTP_LIMIT_PER_WINDOW = 3;
 const EMAIL_ACTION_LIMIT_PER_WINDOW = 10;
+const RESTRICTED_ACCOUNT_MESSAGE =
+  "Your account has been restricted by an administrator. Please contact support.";
+
+export type AuthPathPolicyDecision =
+  | { allowed: true }
+  | { allowed: false; status: "FORBIDDEN" | "BAD_REQUEST"; message: string };
+
+function matchesAuthPath(cleanPath: string, suffix: string): boolean {
+  return cleanPath === suffix || cleanPath.endsWith(suffix);
+}
+
+/**
+ * Pure policy gate for Better Auth endpoints that must be blocked or restricted by payload type.
+ */
+export function evaluateAuthPathPolicy(
+  cleanPath: string,
+  body?: Record<string, unknown>,
+): AuthPathPolicyDecision {
+  if (matchesAuthPath(cleanPath, "/update-user")) {
+    return {
+      allowed: false,
+      status: "FORBIDDEN",
+      message:
+        "Direct profile updates via auth endpoint are disabled. Use the profile API.",
+    };
+  }
+
+  if (matchesAuthPath(cleanPath, "/sign-in/email-otp")) {
+    return {
+      allowed: false,
+      status: "FORBIDDEN",
+      message: "Passwordless OTP sign-in is disabled.",
+    };
+  }
+
+  if (matchesAuthPath(cleanPath, "/email-otp/check-verification-otp")) {
+    return {
+      allowed: false,
+      status: "FORBIDDEN",
+      message: "Direct OTP probing is disabled.",
+    };
+  }
+
+  if (matchesAuthPath(cleanPath, "/email-otp/send-verification-otp")) {
+    const otpType = typeof body?.type === "string" ? body.type : "";
+    if (otpType !== "email-verification" && otpType !== "forget-password") {
+      return {
+        allowed: false,
+        status: "BAD_REQUEST",
+        message: "Unsupported verification OTP type.",
+      };
+    }
+  }
+
+  return { allowed: true };
+}
 
 export interface ExistingSignUpUserSnapshot {
   id: string;
@@ -118,6 +177,14 @@ async function handleSignUpSecurity(body?: Record<string, any>): Promise<void> {
   if (!email || typeof email !== "string") return;
 
   const normalizedEmail = email.toLowerCase().trim();
+  body.email = normalizedEmail;
+
+  // Admin-initiated faculty provisioning creates the core auth user via auth.api.signUpEmail
+  // before assigning TEACHER role; do not apply student deletion cooldowns or purge logic.
+  if (isPendingTeacherRegistration(normalizedEmail)) {
+    return;
+  }
+
   const deletionGuard = await prisma.accountDeletionGuard.findUnique({
     where: {
       identifierHash: hashAccountIdentifier(
@@ -135,23 +202,37 @@ async function handleSignUpSecurity(body?: Record<string, any>): Promise<void> {
     });
   }
 
-  const existingUser = await prisma.user.findFirst({
-    where: {
-      email: {
-        equals: normalizedEmail,
-        mode: "insensitive",
+  const [existingUser, activeDbVerification] = await Promise.all([
+    prisma.user.findFirst({
+      where: {
+        email: {
+          equals: normalizedEmail,
+          mode: "insensitive",
+        },
       },
-    },
-    include: {
-      studentProfile: true,
-      teacherProfile: true,
-    },
-  });
+      select: {
+        id: true,
+        role: true,
+        emailVerified: true,
+        isRestricted: true,
+        studentProfile: { select: { id: true } },
+        teacherProfile: { select: { id: true } },
+      },
+    }),
+    prisma.verification.findFirst({
+      where: {
+        identifier: `email-verification-otp-${normalizedEmail}`,
+        expiresAt: { gt: new Date() },
+      },
+      select: { id: true },
+    }),
+  ]);
 
-  const decision = evaluateSignUpAccountCollision(
-    existingUser,
-    hasActiveVerificationOtpCooldown(normalizedEmail),
-  );
+  const hasActiveOtp =
+    hasActiveVerificationOtpCooldown(normalizedEmail) ||
+    Boolean(activeDbVerification);
+
+  const decision = evaluateSignUpAccountCollision(existingUser, hasActiveOtp);
 
   if (decision.action === "allow_new") return;
 
@@ -166,20 +247,43 @@ async function handleSignUpSecurity(body?: Record<string, any>): Promise<void> {
     throw new APIError("BAD_REQUEST", { message: decision.message });
   }
 
-  // Only purge if the account is unverified, has no profile, and has no active OTP cooldown
-  await prisma.user.delete({
-    where: { id: decision.userId },
+  // Only purge atomically if the account is still unverified, unrestricted, and profile-less
+  await prisma.user.deleteMany({
+    where: {
+      id: decision.userId,
+      emailVerified: false,
+      isRestricted: false,
+      role: "STUDENT",
+      studentProfile: null,
+      teacherProfile: null,
+    },
   });
 }
 
 /**
- * Validates password complexity requirements against institutional policy.
+ * Validates password complexity requirements against institutional policy,
+ * selecting strictly the field that Better Auth will persist for the route.
  */
-function handlePasswordValidation(body?: Record<string, any>): void {
-  const password = body?.password || body?.newPassword;
-  if (!password || typeof password !== "string") return;
+export function validatePasswordForAuthPath(
+  cleanPath: string,
+  body?: Record<string, unknown>,
+): void {
+  const isEmailOtpResetPassword = matchesAuthPath(
+    cleanPath,
+    "/email-otp/reset-password",
+  );
+  const usesNewPasswordField =
+    matchesAuthPath(cleanPath, "/change-password") ||
+    (!isEmailOtpResetPassword && matchesAuthPath(cleanPath, "/reset-password"));
 
-  const result = validatePassword(password);
+  const candidate = usesNewPasswordField ? body?.newPassword : body?.password;
+  if (typeof candidate !== "string" || candidate.length === 0) {
+    throw new APIError("BAD_REQUEST", {
+      message: "Password is required.",
+    });
+  }
+
+  const result = validatePassword(candidate);
   if (!result.isValid) {
     throw new APIError("BAD_REQUEST", {
       message:
@@ -260,6 +364,7 @@ async function handleVerificationOtpRequest(body?: Record<string, any>): Promise
     select: {
       id: true,
       emailVerified: true,
+      isRestricted: true,
     },
   });
 
@@ -269,9 +374,33 @@ async function handleVerificationOtpRequest(body?: Record<string, any>): Promise
     });
   }
 
+  if (existingUser.isRestricted) {
+    throw new APIError("FORBIDDEN", {
+      message: RESTRICTED_ACCOUNT_MESSAGE,
+    });
+  }
+
   if (existingUser.emailVerified) {
     throw new APIError("BAD_REQUEST", {
       message: "This email address is already verified. Please log in directly.",
+    });
+  }
+}
+
+async function assertUserNotRestrictedByEmail(rawEmail: unknown): Promise<void> {
+  if (!rawEmail || typeof rawEmail !== "string") return;
+  const normalizedEmail = rawEmail.toLowerCase().trim();
+  if (!normalizedEmail) return;
+
+  const user = await prisma.user.findFirst({
+    where: {
+      email: { equals: normalizedEmail, mode: "insensitive" },
+    },
+    select: { isRestricted: true },
+  });
+  if (user?.isRestricted) {
+    throw new APIError("FORBIDDEN", {
+      message: RESTRICTED_ACCOUNT_MESSAGE,
     });
   }
 }
@@ -284,16 +413,19 @@ export const authBeforeHook = createAuthMiddleware(async (ctx) => {
   const cleanPath = rawPath.split("?")[0].replace(/\/+$/, "");
   const body = ctx.body as Record<string, any> | undefined;
 
+  const policy = evaluateAuthPathPolicy(cleanPath, body);
+  if (!policy.allowed) {
+    throw new APIError(policy.status, {
+      message: policy.message,
+    });
+  }
+
   // 0. Per-email rate limiting (API-8 & API-14): isolates individual accounts on shared campus NAT IPs
   const isOtpDispatchPath =
-    cleanPath === "/email-otp/send-verification-otp" ||
-    cleanPath.endsWith("/email-otp/send-verification-otp") ||
-    cleanPath === "/email-otp/request-password-reset" ||
-    cleanPath.endsWith("/email-otp/request-password-reset") ||
-    cleanPath === "/forget-password/email-otp" ||
-    cleanPath.endsWith("/forget-password/email-otp") ||
-    cleanPath === "/forget-password" ||
-    cleanPath.endsWith("/forget-password");
+    matchesAuthPath(cleanPath, "/email-otp/send-verification-otp") ||
+    matchesAuthPath(cleanPath, "/email-otp/request-password-reset") ||
+    matchesAuthPath(cleanPath, "/forget-password/email-otp") ||
+    matchesAuthPath(cleanPath, "/forget-password");
 
   if (isOtpDispatchPath) {
     enforcePerEmailRateLimit(
@@ -305,14 +437,13 @@ export const authBeforeHook = createAuthMiddleware(async (ctx) => {
   }
 
   const isAuthActionPath =
-    cleanPath === "/sign-up/email" ||
-    cleanPath.endsWith("/sign-up/email") ||
-    cleanPath === "/sign-in/email" ||
-    cleanPath.endsWith("/sign-in/email") ||
-    cleanPath === "/email-otp/verify-email" ||
-    cleanPath.endsWith("/email-otp/verify-email") ||
-    cleanPath === "/email-otp/reset-password" ||
-    cleanPath.endsWith("/email-otp/reset-password");
+    matchesAuthPath(cleanPath, "/sign-up/email") ||
+    matchesAuthPath(cleanPath, "/sign-in/email") ||
+    matchesAuthPath(cleanPath, "/email-otp/verify-email") ||
+    matchesAuthPath(cleanPath, "/email-otp/reset-password") ||
+    matchesAuthPath(cleanPath, "/reset-password") ||
+    matchesAuthPath(cleanPath, "/email-otp/check-verification-otp") ||
+    matchesAuthPath(cleanPath, "/sign-in/email-otp");
 
   if (isAuthActionPath) {
     enforcePerEmailRateLimit(
@@ -324,30 +455,26 @@ export const authBeforeHook = createAuthMiddleware(async (ctx) => {
   }
 
   // 1. Registration security & duplicate profile checks
-  if (cleanPath === "/sign-up/email" || cleanPath.endsWith("/sign-up/email")) {
+  if (matchesAuthPath(cleanPath, "/sign-up/email")) {
     await handleSignUpSecurity(body);
   }
 
   // 2. Strict password validation for password creation and updates
   const isPasswordPath =
-    cleanPath === "/sign-up/email" ||
-    cleanPath === "/reset-password" ||
-    cleanPath === "/change-password" ||
-    cleanPath === "/email-otp/reset-password" ||
-    cleanPath.endsWith("/reset-password");
+    matchesAuthPath(cleanPath, "/sign-up/email") ||
+    matchesAuthPath(cleanPath, "/reset-password") ||
+    matchesAuthPath(cleanPath, "/change-password") ||
+    matchesAuthPath(cleanPath, "/email-otp/reset-password");
 
   if (isPasswordPath) {
-    handlePasswordValidation(body);
+    validatePasswordForAuthPath(cleanPath, body);
   }
 
   // 3. Password reset request verification: ensure account exists before sending OTP
   const isPasswordResetRequest =
-    cleanPath === "/email-otp/request-password-reset" ||
-    cleanPath.endsWith("/email-otp/request-password-reset") ||
-    cleanPath === "/forget-password/email-otp" ||
-    cleanPath.endsWith("/forget-password/email-otp") ||
-    cleanPath === "/forget-password" ||
-    cleanPath.endsWith("/forget-password") ||
+    matchesAuthPath(cleanPath, "/email-otp/request-password-reset") ||
+    matchesAuthPath(cleanPath, "/forget-password/email-otp") ||
+    matchesAuthPath(cleanPath, "/forget-password") ||
     (cleanPath.includes("send-verification-otp") && body?.type === "forget-password");
 
   if (isPasswordResetRequest) {
@@ -356,36 +483,22 @@ export const authBeforeHook = createAuthMiddleware(async (ctx) => {
 
   // 4. Email verification OTP resend verification: ensure account exists and is unverified
   const isEmailVerificationOtpRequest =
-    (cleanPath === "/email-otp/send-verification-otp" ||
-      cleanPath.endsWith("/email-otp/send-verification-otp")) &&
+    matchesAuthPath(cleanPath, "/email-otp/send-verification-otp") &&
     body?.type === "email-verification";
 
   if (isEmailVerificationOtpRequest) {
     await handleVerificationOtpRequest(body);
   }
 
-  // 5. Restrict sign-in for banned/restricted accounts
-  const isSignInPath =
-    cleanPath === "/sign-in/email" ||
-    cleanPath.endsWith("/sign-in/email") ||
-    cleanPath === "/sign-in" ||
-    cleanPath.endsWith("/sign-in");
+  // 5. Restrict sign-in, OTP verification, and password reset completion for restricted accounts
+  const isRestrictedCheckPath =
+    matchesAuthPath(cleanPath, "/sign-in/email") ||
+    matchesAuthPath(cleanPath, "/sign-in") ||
+    matchesAuthPath(cleanPath, "/email-otp/verify-email") ||
+    matchesAuthPath(cleanPath, "/email-otp/reset-password") ||
+    matchesAuthPath(cleanPath, "/reset-password");
 
-  if (isSignInPath) {
-    const email = body?.email;
-    if (email && typeof email === "string") {
-      const user = await prisma.user.findFirst({
-        where: {
-          email: { equals: email.toLowerCase().trim(), mode: "insensitive" },
-        },
-        select: { isRestricted: true },
-      });
-      if (user?.isRestricted) {
-        throw new APIError("FORBIDDEN", {
-          message:
-            "Your account has been restricted by an administrator. Please contact support.",
-        });
-      }
-    }
+  if (isRestrictedCheckPath) {
+    await assertUserNotRestrictedByEmail(body?.email);
   }
 });

@@ -136,7 +136,7 @@ model Verification {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
-  @@index([identifier])
+  @@index([identifier, expiresAt])
   @@index([expiresAt])
   @@map("verification")
 }

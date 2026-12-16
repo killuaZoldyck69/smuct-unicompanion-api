@@ -79,6 +79,10 @@ export const deleteMyAccountSchema = z.object({
     confirmation: z.literal("DELETE", {
       message: 'Confirmation must be exactly "DELETE".',
     }),
+    password: z
+      .string({ message: "Current password is required." })
+      .min(1, "Current password is required.")
+      .max(128, "Password must not exceed 128 characters."),
   }),
 });
 

@@ -306,3 +306,17 @@ export const authLimiter = rateLimit({
       "Too many authentication attempts, please try again after 15 minutes.",
   },
 });
+
+/**
+ * Per-user rate limiter for authenticated password changes behind shared campus NAT.
+ */
+export const changePasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  limit: 10,
+  keyGenerator: createUserKeyGenerator("auth-change-password"),
+  message: {
+    success: false,
+    message:
+      "Too many password change attempts. Please try again after 15 minutes.",
+  },
+});

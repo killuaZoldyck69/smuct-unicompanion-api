@@ -5,6 +5,7 @@ export const getUserDriveCredentials = (userId: string) => {
     where: { id: userId },
     select: {
       id: true,
+      emailVerified: true,
       isRestricted: true,
       googleDriveConnected: true,
       googleDriveEmail: true,
@@ -12,6 +13,33 @@ export const getUserDriveCredentials = (userId: string) => {
       googleDriveAvatarUrl: true,
       googleDriveRefreshTokenEnc: true,
     },
+  });
+};
+
+export const consumeDriveOAuthNonce = async (
+  nonceKey: string,
+  expiresAt: Date,
+): Promise<boolean> => {
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${nonceKey}))`;
+    const existing = await tx.verification.findFirst({
+      where: {
+        identifier: nonceKey,
+        expiresAt: { gt: new Date() },
+      },
+      select: { id: true },
+    });
+    if (existing) {
+      return false;
+    }
+    await tx.verification.create({
+      data: {
+        identifier: nonceKey,
+        value: "used",
+        expiresAt,
+      },
+    });
+    return true;
   });
 };
 

@@ -89,6 +89,16 @@ export const adminCleanupLimiter = rateLimit({
   },
 });
 
+export const deleteMyAccountLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  keyGenerator: createUserKeyGenerator("user-delete-account"),
+  message: {
+    success: false,
+    message: "Too many account deletion attempts. Please try again after 15 minutes.",
+  },
+});
+
 // POST /api/users/maintenance/cleanup - Trigger unverified accounts & expired tokens cleanup (Admin Only)
 router.post(
   "/maintenance/cleanup",
@@ -103,6 +113,7 @@ router.post(
 router.delete(
   "/me",
   requireAuth,
+  deleteMyAccountLimiter,
   validateRequest(deleteMyAccountSchema),
   deleteMyAccount,
 );

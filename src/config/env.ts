@@ -54,6 +54,10 @@ export const envSchema = z.object({
       (val) => (typeof val === "string" ? val.trim() : val),
       z.union([z.literal(""), urlValidator]).optional().default(""),
     ),
+  ALLOW_DEV_DRIVE_REDIRECTS: z
+    .enum(["true", "false"])
+    .optional()
+    .default("false"),
 
   EXPO_ACCESS_TOKEN: emptyStringToUndefined(z.string().min(1).optional()),
   POSTGRES_MAX_STORAGE_MB: emptyStringToUndefined(

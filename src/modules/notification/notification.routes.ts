@@ -1,7 +1,6 @@
 import { Router } from "express";
 import { requireAuth } from "../../middleware/auth.middleware";
 import {
-  authenticatedUserLimiter,
   createUserKeyGenerator,
   rateLimit,
 } from "../../middleware/rateLimit.middleware";
@@ -44,7 +43,6 @@ const pushTokenMutationLimiter = rateLimit({
 });
 
 router.use(requireAuth);
-router.use(authenticatedUserLimiter);
 
 router.get("/", validateRequest(getNotificationsQuerySchema), getNotifications);
 router.get("/unread-count", getUnreadCount);
