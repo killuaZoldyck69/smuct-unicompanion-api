@@ -205,6 +205,37 @@ export const getAdminDashboardStatsService = async (): Promise<AdminDashboardSta
   );
 };
 
+const MAX_ADMIN_HUBS_CACHE_PAGE = 10;
+
+function matchCatalogDepartment(rawDepartment: string) {
+  const normalized = rawDepartment.trim().toLowerCase();
+  return SMUCT_PROGRAM_CATALOG.find(
+    (entry) =>
+      entry.deptCode.toLowerCase() === normalized ||
+      entry.deptFull.toLowerCase() === normalized ||
+      entry.deptAliases?.some((alias) => alias.toLowerCase() === normalized),
+  );
+}
+
+export const resolveAdminCourseHubsCacheKey = (
+  query: AdminCourseHubsQuery,
+): string | null => {
+  if (query.search?.trim()) return null;
+  const page = query.page || 1;
+  const limit = query.limit || 15;
+  if (page > MAX_ADMIN_HUBS_CACHE_PAGE) return null;
+
+  const rawDepartment = query.department?.trim();
+  let canonicalDept = "ALL";
+  if (rawDepartment && rawDepartment.toUpperCase() !== "ALL") {
+    const matched = matchCatalogDepartment(rawDepartment);
+    if (!matched) return null;
+    canonicalDept = matched.deptCode;
+  }
+
+  return `admin:course-hubs:p=${page}:l=${limit}:s=${query.status}:d=${canonicalDept}`;
+};
+
 export const buildAdminCourseHubsWhere = (
   query: AdminCourseHubsQuery,
 ): Prisma.CourseHubWhereInput => {
@@ -218,13 +249,7 @@ export const buildAdminCourseHubsWhere = (
 
   const rawDepartment = query.department?.trim();
   if (rawDepartment && rawDepartment.toUpperCase() !== "ALL") {
-    const normalized = rawDepartment.toLowerCase();
-    const matchedCatalog = SMUCT_PROGRAM_CATALOG.find(
-      (entry) =>
-        entry.deptCode.toLowerCase() === normalized ||
-        entry.deptFull.toLowerCase() === normalized ||
-        entry.deptAliases?.some((alias) => alias.toLowerCase() === normalized),
-    );
+    const matchedCatalog = matchCatalogDepartment(rawDepartment);
 
     if (matchedCatalog) {
       const tokens = [
@@ -270,6 +295,7 @@ const getAdminCourseHubsMeta = () =>
           select: { department: true },
           distinct: ["department"],
           orderBy: { department: "asc" },
+          take: 100,
         }),
       ]);
 
@@ -303,7 +329,6 @@ export const getAdminCourseHubsService = async (
   const limit = query.limit || 15;
   const skip = (page - 1) * limit;
   const where = buildAdminCourseHubsWhere(query);
-  const searchTerm = query.search?.trim() || "";
 
   const fetchAdminCourseHubs = async () => {
     const now = new Date();
@@ -313,7 +338,7 @@ export const getAdminCourseHubsService = async (
         where,
         skip,
         take: limit,
-        orderBy: [{ isArchived: "asc" }, { createdAt: "desc" }],
+        orderBy: [{ isArchived: "asc" }, { createdAt: "desc" }, { id: "desc" }],
         select: {
           id: true,
           courseCode: true,
@@ -345,7 +370,7 @@ export const getAdminCourseHubsService = async (
             take: 1,
           },
           assessments: {
-            where: { deadline: { gt: now } },
+            where: { status: "PUBLISHED", deadline: { gt: now } },
             orderBy: { deadline: "asc" },
             take: 1,
             select: { id: true, title: true, type: true, deadline: true },
@@ -374,10 +399,10 @@ export const getAdminCourseHubsService = async (
     };
   };
 
-  if (searchTerm) {
+  const cacheKey = resolveAdminCourseHubsCacheKey(query);
+  if (!cacheKey) {
     return fetchAdminCourseHubs();
   }
 
-  const cacheKey = `admin:course-hubs:p=${page}:l=${limit}:s=${query.status}:d=${query.department || "ALL"}`;
   return appCache.getOrSet(cacheKey, fetchAdminCourseHubs, 45);
 };

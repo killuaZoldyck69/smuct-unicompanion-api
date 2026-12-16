@@ -79,11 +79,14 @@ export const findAvailableTeachers = async (
   const where: Prisma.UserWhereInput = {
     role: "TEACHER",
     isRestricted: false,
+    teacherProfile: { isNot: null },
   };
 
   if (query?.department?.trim()) {
     where.teacherProfile = {
-      department: { contains: query.department.trim(), mode: "insensitive" },
+      is: {
+        department: { contains: query.department.trim(), mode: "insensitive" },
+      },
     };
   }
 
@@ -94,12 +97,14 @@ export const findAvailableTeachers = async (
       { email: { contains: s, mode: "insensitive" } },
       {
         teacherProfile: {
-          OR: [
-            { department: { contains: s, mode: "insensitive" } },
-            { designation: { contains: s, mode: "insensitive" } },
-            { faculty: { contains: s, mode: "insensitive" } },
-            { officeRoom: { contains: s, mode: "insensitive" } },
-          ],
+          is: {
+            OR: [
+              { department: { contains: s, mode: "insensitive" } },
+              { designation: { contains: s, mode: "insensitive" } },
+              { faculty: { contains: s, mode: "insensitive" } },
+              { officeRoom: { contains: s, mode: "insensitive" } },
+            ],
+          },
         },
       },
     ];
@@ -142,7 +147,7 @@ export const findAvailableTeachers = async (
       select,
       skip,
       take: limit,
-      orderBy: { name: "asc" },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
     }),
     prisma.user.count({ where }),
   ]);
@@ -175,16 +180,11 @@ export const findActiveTeacherById = (teacherId: string) =>
     },
   });
 
-export const findUserWithStudentProfile = (userId: string) =>
-  prisma.user.findUnique({
-    where: { id: userId },
-    include: { studentProfile: true },
-  });
-
 export const findUserRoleAndCrStatus = (userId: string) =>
   prisma.user.findUnique({
     where: { id: userId },
     select: {
+      id: true,
       role: true,
       studentProfile: {
         select: { isCR: true },
@@ -227,13 +227,10 @@ export const createHubWithMembers = (
     return hub;
   });
 
-export const findHubByJoinCode = (joinCode: string) =>
-  prisma.courseHub.findUnique({ where: { joinCode } });
-
 export const joinHubMemberAtomic = (
   userId: string,
-  hubId: string,
-  role: HubRole = "STUDENT",
+  joinCode: string,
+  resolveRole: () => HubRole = () => "STUDENT",
 ) =>
   prisma.$transaction(async (tx) => {
     const [lockedHub] = await tx.$queryRaw<
@@ -241,7 +238,7 @@ export const joinHubMemberAtomic = (
     >`
       SELECT id, "isArchived"
       FROM "CourseHub"
-      WHERE id = ${hubId}
+      WHERE "joinCode" = ${joinCode}
       FOR UPDATE
     `;
 
@@ -256,7 +253,7 @@ export const joinHubMemberAtomic = (
     }
 
     const existingMember = await tx.hubMember.findUnique({
-      where: { userId_hubId: { userId, hubId } },
+      where: { userId_hubId: { userId, hubId: lockedHub.id } },
       select: { id: true, isActive: true },
     });
     if (existingMember) {
@@ -274,7 +271,7 @@ export const joinHubMemberAtomic = (
 
     try {
       const membership = await tx.hubMember.create({
-        data: { userId, hubId, role },
+        data: { userId, hubId: lockedHub.id, role: resolveRole() },
         include: { hub: true },
       });
       return membership;
@@ -405,7 +402,7 @@ export const buildMyHubSelect = (
         take: 1,
       },
       assessments: {
-        where: { deadline: { gt: now } },
+        where: { status: "PUBLISHED", deadline: { gt: now } },
         orderBy: { deadline: "asc" as const },
         take: 1,
         select: { id: true, title: true, type: true, deadline: true },
@@ -455,7 +452,7 @@ export const buildMyHubSelect = (
       },
     },
     assessments: {
-      where: { deadline: { gt: now } },
+      where: { status: "PUBLISHED", deadline: { gt: now } },
       orderBy: { deadline: "asc" as const },
       take: 1,
       select: { id: true, title: true, type: true, deadline: true },
@@ -596,19 +593,28 @@ export const updateHubAtomic = (
           ? data.isClassLive
           : undefined;
 
-    const { weeklyClassSchedule, termExams, isClassLive: _ignoredLive, ...rest } = data;
     const updated = await tx.courseHub.update({
       where: { id: hubId },
       data: {
-        ...rest,
+        ...(data.courseCode !== undefined && { courseCode: data.courseCode }),
+        ...(data.courseName !== undefined && { courseName: data.courseName }),
+        ...(data.credit !== undefined && { credit: data.credit }),
+        ...(data.department !== undefined && { department: data.department }),
+        ...(data.batch !== undefined && { batch: data.batch }),
+        ...(data.section !== undefined && { section: data.section }),
+        ...(data.semesterNumber !== undefined && {
+          semesterNumber: data.semesterNumber,
+        }),
+        ...(data.termOffer !== undefined && { termOffer: data.termOffer }),
+        ...(data.meetUrl !== undefined && { meetUrl: data.meetUrl }),
         ...(resolvedIsClassLive !== undefined && {
           isClassLive: resolvedIsClassLive,
         }),
-        ...(weeklyClassSchedule !== undefined && {
-          weeklyClassSchedule: toPrismaJson(weeklyClassSchedule),
+        ...(data.weeklyClassSchedule !== undefined && {
+          weeklyClassSchedule: toPrismaJson(data.weeklyClassSchedule),
         }),
-        ...(termExams !== undefined && {
-          termExams: toPrismaJson(termExams),
+        ...(data.termExams !== undefined && {
+          termExams: toPrismaJson(data.termExams),
         }),
       },
     });

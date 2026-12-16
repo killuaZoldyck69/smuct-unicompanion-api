@@ -28,6 +28,7 @@ export interface VerifiedHubAccess {
   userId: string;
   hubId: string;
   role: AllowedHubRole;
+  memberId?: string;
 }
 
 export const assertActiveHub = async (hubId: string, archivedMessage: string) => {
@@ -46,7 +47,7 @@ export const verifyHubRole = async (
   hubId: string,
   allowedRoles: ReadonlyArray<AllowedHubRole>,
 ): Promise<VerifiedHubAccess> => {
-  const user = await hubRepository.findUserWithStudentProfile(userId);
+  const user = await hubRepository.findUserRoleAndCrStatus(userId);
   if (user?.role === "ADMIN") {
     if (allowedRoles.includes("ADMIN")) {
       return { userId, hubId, role: "ADMIN" };
@@ -74,7 +75,7 @@ export const verifyHubRole = async (
     );
   }
 
-  return { userId, hubId, role: effectiveRole };
+  return { userId, hubId, role: effectiveRole, memberId: member.id };
 };
 
 export const getAvailableTeachersService = (
@@ -134,7 +135,7 @@ export const createHubService = async (
   userId: string,
   data: CreateHubPayload,
 ) => {
-  const user = await hubRepository.findUserWithStudentProfile(userId);
+  const user = await hubRepository.findUserRoleAndCrStatus(userId);
 
   if (!user) throw new AppError("User not found", 404);
 
@@ -205,7 +206,7 @@ export const createHubService = async (
 };
 
 export const joinHubService = async (userId: string, joinCode: string) => {
-  const user = await hubRepository.findUserWithStudentProfile(userId);
+  const user = await hubRepository.findUserRoleAndCrStatus(userId);
 
   if (user?.role === "ADMIN") {
     throw new AppError(
@@ -215,43 +216,18 @@ export const joinHubService = async (userId: string, joinCode: string) => {
   }
 
   const normalizedCode = joinCode.trim().toUpperCase();
-  const hub = await hubRepository.findHubByJoinCode(normalizedCode);
-  if (!hub) throw new AppError("Invalid join code.", 404);
-
-  if (hub.isArchived) {
-    throw new AppError(
-      "This course hub is archived and no longer accepting new members.",
-      400,
-    );
-  }
-
-  const existingMember = await hubRepository.findHubMember(userId, hub.id);
-  if (existingMember) {
-    if (existingMember.isActive) {
-      throw new AppError(
-        "You are already a member of this course hub.",
-        409,
-      );
-    }
-    throw new AppError(
-      "Your membership in this course hub has been deactivated.",
-      403,
-    );
-  }
-
-  let role: HubRole = "STUDENT";
-  if (user?.role === "TEACHER") {
-    role = "TEACHER";
-  } else if (user?.studentProfile?.isCR) {
-    role = "CR";
-  }
+  const resolveRole = (): HubRole => {
+    if (user?.role === "TEACHER") return "TEACHER";
+    if (user?.studentProfile?.isCR) return "CR";
+    return "STUDENT";
+  };
 
   const membership = await hubRepository.joinHubMemberAtomic(
     userId,
-    hub.id,
-    role,
+    normalizedCode,
+    resolveRole,
   );
-  invalidateHubCaches(hub.id);
+  invalidateHubCaches(membership.hubId);
   return membership;
 };
 

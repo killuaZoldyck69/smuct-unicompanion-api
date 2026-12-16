@@ -27,7 +27,6 @@ import {
   resourceParamSchema,
 } from "../src/modules/hub/resources/resources.schema";
 import { resourceWriteLimiter } from "../src/modules/hub/resources/resources.routes";
-import { googleDriveStatusLimiter } from "../src/modules/user/user.routes";
 
 const VALID_HUB_ID = "11111111-1111-4111-8111-111111111111";
 const VALID_RESOURCE_ID = "22222222-2222-4222-8222-222222222222";
@@ -246,7 +245,7 @@ test("API-16: Resources Zod schemas enforce strict UUID params, safe URLs, and 1
   );
 });
 
-test("API-8: resourceWriteLimiter and googleDriveStatusLimiter isolate per-user quotas behind campus NAT", async () => {
+test("API-8: resourceWriteLimiter isolates per-user quotas behind campus NAT", async () => {
   const makeReq = (userId: string) =>
     ({
       ip: "203.0.113.40",
@@ -257,7 +256,6 @@ test("API-8: resourceWriteLimiter and googleDriveStatusLimiter isolate per-user 
 
   for (const [limiter, cap, prefix] of [
     [resourceWriteLimiter, 25, "res"],
-    [googleDriveStatusLimiter, 30, "gdrive"],
   ] as const) {
     let blockedStatus = 0;
     for (let i = 0; i < cap + 1; i += 1) {
@@ -342,4 +340,8 @@ test("API-6 & Resources contract: read/write RBAC, archived lock, upload rollbac
   assert.equal(uploadRoutesSrc.includes("as any"), false);
   assert.equal(uploadServiceSrc.includes("uploadMultipleFilesService"), false);
   assert.match(prismaSrc, /model Resource[\s\S]*@@index\(\[hubId, createdAt\]\)/);
+
+  const userRoutesSrc = readApiFile("src/modules/user/user.routes.ts");
+  assert.equal(userRoutesSrc.includes("/me/google-drive-status"), false);
+  assert.equal(userRoutesSrc.includes("googleDriveStatusLimiter"), false);
 });

@@ -33,6 +33,17 @@ export const adminDiagnosticsLimiter = rateLimit({
   },
 });
 
+export const adminCourseHubsLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 60,
+  keyGenerator: createUserKeyGenerator("admin-course-hubs"),
+  message: {
+    success: false,
+    message:
+      "Too many course hub directory requests. Please wait a moment and try again.",
+  },
+});
+
 // GET /api/admin/dashboard-stats - Live aggregate dashboard metrics & activity feed (Admin Only)
 router.get("/dashboard-stats", requireAuth, requireAdmin, getDashboardStats);
 
@@ -51,6 +62,7 @@ router.get(
   "/course-hubs",
   requireAuth,
   requireAdmin,
+  adminCourseHubsLimiter,
   validateRequest(adminCourseHubsQuerySchema),
   getAdminCourseHubs,
 );

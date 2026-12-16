@@ -18,9 +18,18 @@ import {
   decryptDriveToken,
   encryptDriveToken,
   isAllowedDriveReturnUrl,
+  parseGoogleIdTokenClaims,
   signDriveOAuthState,
   verifyDriveOAuthState,
 } from "../src/modules/google-drive/google-drive.crypto";
+import {
+  isRevokedDriveRefreshError,
+  resolveDriveCallbackAccountState,
+} from "../src/modules/google-drive/google-drive.service";
+import {
+  driveCallbackLimiter,
+  setDriveNoStoreHeaders,
+} from "../src/modules/google-drive/google-drive.routes";
 
 const TEST_SECRET = "super-secret-better-auth-key-32-chars-minimum";
 
@@ -197,9 +206,205 @@ test("createPkcePair and Batch 1 Drive OAuth hardening guards hold across servic
     path.resolve(process.cwd(), "src/modules/user/user.repository.ts"),
     "utf8",
   );
-  const statusFn = userRepoSrc.slice(
-    userRepoSrc.indexOf("export const updateGoogleDriveConnectionStatus"),
-    userRepoSrc.indexOf("export const setUserRestrictedById"),
+  const userRoutesSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/user/user.routes.ts"),
+    "utf8",
   );
-  assert.equal(statusFn.includes("googleDriveRefreshTokenEnc: null"), false);
+  const userCtrlSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/user/user.controller.ts"),
+    "utf8",
+  );
+  const userSchemaSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/user/user.schema.ts"),
+    "utf8",
+  );
+  for (const src of [userRoutesSrc, userCtrlSrc, userSvcSrc, userRepoSrc, userSchemaSrc]) {
+    assert.equal(src.includes("google-drive-status"), false);
+    assert.equal(src.includes("updateGoogleDriveConnectionStatus"), false);
+    assert.equal(src.includes("updateGoogleDriveStatusSchema"), false);
+  }
+  assert.equal(driveServiceSrc.includes("Set GOOGLE_CLIENT_ID"), false);
+  const configFn = driveServiceSrc.slice(
+    driveServiceSrc.indexOf("function requireGoogleOAuthConfig"),
+    driveServiceSrc.indexOf("export async function createDriveAuthUrlService"),
+  );
+  const thrownMatch = configFn.match(/throw new AppError\(([\s\S]*?)\);/);
+  assert.ok(thrownMatch);
+  assert.equal(thrownMatch[1].includes("GOOGLE_CLIENT_ID"), false);
+  assert.equal(thrownMatch[1].includes("GOOGLE_CLIENT_SECRET"), false);
+});
+
+function makeUnsignedJwt(payload: Record<string, unknown>): string {
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return `${header}.${body}.sig`;
+}
+
+test("parseGoogleIdTokenClaims validates iss, aud, exp, and email_verified", () => {
+  const clientId = "12345.apps.googleusercontent.com";
+  const nowSec = 1_700_000_000;
+
+  assert.deepEqual(
+    parseGoogleIdTokenClaims(
+      makeUnsignedJwt({
+        iss: "https://accounts.google.com",
+        aud: clientId,
+        exp: nowSec + 300,
+        email: " student@gmail.com ",
+        email_verified: true,
+        name: " Student Name ",
+        picture: "https://lh3.googleusercontent.com/a/avatar",
+      }),
+      clientId,
+      nowSec,
+    ),
+    {
+      email: "student@gmail.com",
+      name: "Student Name",
+      picture: "https://lh3.googleusercontent.com/a/avatar",
+    },
+  );
+
+  assert.deepEqual(
+    parseGoogleIdTokenClaims(
+      makeUnsignedJwt({
+        iss: "accounts.google.com",
+        aud: clientId,
+        exp: nowSec + 10,
+        email: "alt@gmail.com",
+        email_verified: false,
+        name: "Unverified Email",
+      }),
+      clientId,
+      nowSec,
+    ),
+    { name: "Unverified Email" },
+  );
+
+  assert.deepEqual(
+    parseGoogleIdTokenClaims(
+      makeUnsignedJwt({ iss: "https://evil.example.com", aud: clientId, exp: nowSec + 300, email: "a@b.com" }),
+      clientId,
+      nowSec,
+    ),
+    {},
+  );
+  assert.deepEqual(
+    parseGoogleIdTokenClaims(
+      makeUnsignedJwt({ iss: "https://accounts.google.com", aud: "other-client", exp: nowSec + 300, email: "a@b.com" }),
+      clientId,
+      nowSec,
+    ),
+    {},
+  );
+  assert.deepEqual(
+    parseGoogleIdTokenClaims(
+      makeUnsignedJwt({ iss: "https://accounts.google.com", aud: clientId, exp: nowSec - 120, email: "a@b.com" }),
+      clientId,
+      nowSec,
+    ),
+    {},
+  );
+  assert.deepEqual(parseGoogleIdTokenClaims("not-a-jwt", clientId, nowSec), {});
+});
+
+test("resolveDriveCallbackAccountState prevents same-account revocation and cross-account profile leakage", () => {
+  const existing = {
+    googleDriveEmail: "alpha@gmail.com",
+    googleDriveName: "Alpha User",
+    googleDriveAvatarUrl: "https://example.com/alpha.png",
+    googleDriveRefreshTokenEnc: "v1:iv:tag:cipher",
+  };
+
+  // Reconnecting same account: NEVER revoke previous token (even though new ciphertext differs)
+  const sameReconnect = resolveDriveCallbackAccountState(
+    existing,
+    { email: "ALPHA@gmail.com" },
+    "new-refresh-token",
+  );
+  assert.equal(sameReconnect.isSameAccount, true);
+  assert.equal(sameReconnect.shouldRevokePreviousToken, false);
+  assert.equal(sameReconnect.name, "Alpha User");
+  assert.equal(sameReconnect.avatarUrl, "https://example.com/alpha.png");
+
+  // Switching to a different account with missing name/avatar: revoke old token, do NOT inherit Alpha's profile
+  const crossSwitch = resolveDriveCallbackAccountState(
+    existing,
+    { email: "beta@gmail.com" },
+    "beta-refresh-token",
+  );
+  assert.equal(crossSwitch.isSameAccount, false);
+  assert.equal(crossSwitch.shouldRevokePreviousToken, true);
+  assert.equal(crossSwitch.reuseExistingRefreshToken, false);
+  assert.equal(crossSwitch.email, "beta@gmail.com");
+  assert.equal(crossSwitch.name, null);
+  assert.equal(crossSwitch.avatarUrl, null);
+
+  // Unknown new email: do NOT revoke previous token and do NOT inherit Alpha's email/token
+  const unknownEmail = resolveDriveCallbackAccountState(
+    existing,
+    {},
+    undefined,
+  );
+  assert.equal(unknownEmail.isSameAccount, false);
+  assert.equal(unknownEmail.shouldRevokePreviousToken, false);
+  assert.equal(unknownEmail.reuseExistingRefreshToken, false);
+  assert.equal(unknownEmail.email, null);
+
+  // Same account with omitted refresh_token reuses existing encrypted token
+  const sameNoNewRefresh = resolveDriveCallbackAccountState(
+    existing,
+    { email: "alpha@gmail.com", name: "Alpha Updated" },
+    undefined,
+  );
+  assert.equal(sameNoNewRefresh.reuseExistingRefreshToken, true);
+  assert.equal(sameNoNewRefresh.name, "Alpha Updated");
+});
+
+test("isRevokedDriveRefreshError, setDriveNoStoreHeaders, and NAT-safe driveCallbackLimiter", async () => {
+  assert.equal(isRevokedDriveRefreshError("invalid_grant"), true);
+  assert.equal(isRevokedDriveRefreshError("invalid_token"), true);
+  assert.equal(isRevokedDriveRefreshError("invalid_client"), false);
+  assert.equal(isRevokedDriveRefreshError(undefined), false);
+
+  const headers: Record<string, string> = {};
+  let nextCalled = false;
+  setDriveNoStoreHeaders(
+    {} as any,
+    {
+      setHeader(name: string, value: string) {
+        headers[name] = value;
+      },
+    } as any,
+    () => {
+      nextCalled = true;
+    },
+  );
+  assert.equal(nextCalled, true);
+  assert.equal(headers["Cache-Control"], "private, no-store");
+  assert.equal(headers["Pragma"], "no-cache");
+
+  // driveCallbackLimiter allows > 30 callbacks behind shared campus Wi-Fi NAT
+  let lastCode = 0;
+  for (let i = 0; i < 35; i += 1) {
+    await new Promise<void>((resolve) => {
+      const res = {
+        setHeader: () => res,
+        status: (code: number) => {
+          lastCode = code;
+          return res;
+        },
+        json: () => {
+          resolve();
+          return res;
+        },
+      } as any;
+      (driveCallbackLimiter as any)(
+        { ip: "203.0.113.99", headers: {}, app: { get: () => false } },
+        res,
+        () => resolve(),
+      );
+    });
+  }
+  assert.equal(lastCode, 0);
 });

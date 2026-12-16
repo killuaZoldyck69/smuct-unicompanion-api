@@ -18,7 +18,12 @@ export const adminCourseHubsQuerySchema = z.object({
     search: z.string().trim().max(100).optional(),
     department: z.string().trim().max(100).optional(),
     status: z.enum(["ALL", "ACTIVE", "ARCHIVED"]).default("ALL"),
-    page: z.coerce.number().int().min(1).default(1),
+    page: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(200, "Page must not exceed 200")
+      .default(1),
     limit: z.coerce.number().int().min(1).max(50).default(15),
   }),
 });

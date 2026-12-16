@@ -32,7 +32,11 @@ import {
   hubWriteLimiter,
 } from "../src/modules/hub/hub.routes";
 import { adminCourseHubsQuerySchema } from "../src/modules/admin/admin.schema";
-import { buildAdminCourseHubsWhere } from "../src/modules/admin/admin.service";
+import { adminCourseHubsLimiter } from "../src/modules/admin/admin.routes";
+import {
+  buildAdminCourseHubsWhere,
+  resolveAdminCourseHubsCacheKey,
+} from "../src/modules/admin/admin.service";
 
 const VALID_HUB_ID = "11111111-1111-4111-8111-111111111111";
 const VALID_TEACHER_ID = "22222222-2222-4222-8222-222222222222";
@@ -397,4 +401,126 @@ test("Batch 2 hardening: teachers search rate-limit/no-phone-lookup, live-class 
   // B2-6: admin course hubs meta cached separately via groupBy
   assert.match(adminServiceSrc, /"admin:course-hubs:meta"/);
   assert.match(adminServiceSrc, /prisma\.courseHub\.groupBy/);
+});
+
+test("Sub-cycle 2 backend hardening: empty PATCH / isReviewOpen removal / page<=200 / PUBLISHED filter / cache & rate limiter", () => {
+  // SC2-1 & SC2-8: empty PATCH body and stripped isReviewOpen-only PATCH are rejected
+  assert.equal(
+    updateHubSchema.safeParse({
+      params: { id: VALID_HUB_ID },
+      body: {},
+    }).success,
+    false,
+  );
+  assert.equal(
+    updateHubSchema.safeParse({
+      params: { id: VALID_HUB_ID },
+      body: { isReviewOpen: false },
+    }).success,
+    false,
+  );
+  const parsedWithCourseName = updateHubSchema.safeParse({
+    params: { id: VALID_HUB_ID },
+    body: { courseName: "Operating Systems", isReviewOpen: false },
+  });
+  assert.equal(parsedWithCourseName.success, true);
+  if (parsedWithCourseName.success) {
+    assert.equal("isReviewOpen" in parsedWithCourseName.data.body, false);
+  }
+
+  // SC2-8: page upper bound 200 on available teachers and admin course hubs
+  assert.equal(
+    getAvailableTeachersQuerySchema.safeParse({ query: { page: "200" } }).success,
+    true,
+  );
+  assert.equal(
+    getAvailableTeachersQuerySchema.safeParse({ query: { page: "201" } }).success,
+    false,
+  );
+  assert.equal(
+    adminCourseHubsQuerySchema.safeParse({ query: { page: "200" } }).success,
+    true,
+  );
+  assert.equal(
+    adminCourseHubsQuerySchema.safeParse({ query: { page: "201" } }).success,
+    false,
+  );
+
+  // SC2-8: resolveAdminCourseHubsCacheKey allowlist rules
+  assert.equal(
+    resolveAdminCourseHubsCacheKey({
+      search: "CSE",
+      department: "ALL",
+      status: "ALL",
+      page: 1,
+      limit: 15,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveAdminCourseHubsCacheKey({
+      search: "",
+      department: "ALL",
+      status: "ALL",
+      page: 11,
+      limit: 15,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveAdminCourseHubsCacheKey({
+      search: "",
+      department: "ArbitraryUnknownDept",
+      status: "ALL",
+      page: 1,
+      limit: 15,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveAdminCourseHubsCacheKey({
+      search: "",
+      department: "Computer Science and Engineering",
+      status: "ACTIVE",
+      page: 2,
+      limit: 15,
+    }),
+    "admin:course-hubs:p=2:l=15:s=ACTIVE:d=CSE",
+  );
+
+  // SC2-2, SC2-3, SC2-8, SC2-13 source-level guards
+  const repoSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/hub/hub.repository.ts"),
+    "utf8",
+  );
+  assert.match(repoSrc, /status:\s*"PUBLISHED"/);
+  assert.equal(repoSrc.includes("findUserWithStudentProfile"), false);
+  assert.match(repoSrc, /findUserRoleAndCrStatus/);
+  assert.equal(repoSrc.includes("...rest"), false);
+
+  const hubCtrlSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/hub/hub.controller.ts"),
+    "utf8",
+  );
+  assert.match(hubCtrlSrc, /private, no-cache/);
+  assert.match(hubCtrlSrc, /private, no-store/);
+
+  const adminRoutesSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/admin/admin.routes.ts"),
+    "utf8",
+  );
+  assert.equal(typeof adminCourseHubsLimiter, "function");
+  assert.match(adminRoutesSrc, /adminCourseHubsLimiter/);
+
+  const adminCtrlSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/admin/admin.controller.ts"),
+    "utf8",
+  );
+  assert.match(adminCtrlSrc, /private, no-cache/);
+
+  const adminSvcSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/admin/admin.service.ts"),
+    "utf8",
+  );
+  assert.match(adminSvcSrc, /status:\s*"PUBLISHED"/);
 });

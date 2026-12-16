@@ -4,9 +4,10 @@ import {
   MAX_ANNOUNCEMENT_ATTACHMENTS,
   MAX_ANNOUNCEMENT_HTML_LENGTH,
   MAX_ANNOUNCEMENT_LINKS,
+  MAX_ANNOUNCEMENTS_LIMIT,
+  MAX_ANNOUNCEMENTS_PAGE,
   MAX_COMMENT_LENGTH,
   MAX_LINK_TITLE_LENGTH,
-  MAX_ANNOUNCEMENTS_LIMIT,
 } from "./content.domain";
 
 const safeHttpUrlSchema = z
@@ -24,7 +25,7 @@ export const getAnnouncementsQuerySchema = z.object({
       .number()
       .int("Page must be a whole number")
       .min(1, "Page must be at least 1")
-      .max(1000, "Page cannot exceed 1000")
+      .max(MAX_ANNOUNCEMENTS_PAGE, `Page cannot exceed ${MAX_ANNOUNCEMENTS_PAGE}`)
       .optional(),
     limit: z.coerce
       .number()
@@ -116,6 +117,8 @@ export const createAnnouncementSchema = z.object({
       )
       .optional()
       .nullable(),
+  }).refine((body) => Object.keys(body).length > 0, {
+    message: "At least one field must be provided to update.",
   }),
 });
 
@@ -157,6 +160,8 @@ export const updateAnnouncementSchema = z.object({
       )
       .optional()
       .nullable(),
+  }).refine((body) => Object.keys(body).length > 0, {
+    message: "At least one field must be provided to update.",
   }),
 });
 

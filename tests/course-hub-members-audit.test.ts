@@ -17,7 +17,12 @@ import {
   memberRouteParamsSchema,
   updateMemberRoleSchema,
 } from "../src/modules/hub/members/members.schema";
-import { redactMemberPhoneNumbersForViewer } from "../src/modules/hub/members/members.domain";
+import {
+  assertCanModifyMemberRole,
+  assertCanRemoveOtherMember,
+  redactMemberPhoneNumbersForViewer,
+  resolveEffectiveMemberRole,
+} from "../src/modules/hub/members/members.domain";
 import { MAX_HUB_MEMBERS_LIST } from "../src/modules/hub/members/members.repository";
 import { memberWriteLimiter } from "../src/modules/hub/members/members.routes";
 
@@ -139,7 +144,6 @@ test("Sub-cycle 2 backend source & authorization guards hold across routes, serv
 
   const serviceSrc = readApiFile("src/modules/hub/members/members.service.ts");
   assert.match(serviceSrc, /verifyHubRole/);
-  assert.match(serviceSrc, /assertActiveHub/);
   assert.match(serviceSrc, /deactivateMember/);
   assert.match(serviceSrc, /leaveHubMemberAtomic/);
   assert.equal(/\bverifyMembershipRole\b/.test(serviceSrc), false);
@@ -148,11 +152,17 @@ test("Sub-cycle 2 backend source & authorization guards hold across routes, serv
 
   const repoSrc = readApiFile("src/modules/hub/members/members.repository.ts");
   assert.match(repoSrc, /export const MAX_HUB_MEMBERS_LIST = 300;/);
+  assert.match(repoSrc, /verifyActiveManagerLocked/);
+  assert.match(repoSrc, /assertActiveHubLocked/);
   assert.match(repoSrc, /isActive:\s*true/);
   assert.match(repoSrc, /isActive:\s*false/);
   assert.match(repoSrc, /FOR UPDATE/);
   assert.equal(/\bfindMemberById\b/.test(repoSrc), false);
+  assert.equal(/\bfindActiveMemberByHubAndId\b/.test(repoSrc), false);
   assert.equal(/\breturn await\b/.test(repoSrc), false);
+
+  const ctrlSrc = readApiFile("src/modules/hub/members/members.controller.ts");
+  assert.match(ctrlSrc, /private, no-store/);
 });
 
 test("Batch 6 members hardening: student phone redaction, shared lock, inside-tx role checks, and scoped leave", () => {
@@ -191,7 +201,8 @@ test("Batch 6 members hardening: student phone redaction, shared lock, inside-tx
   const repoSrc = readApiFile("src/modules/hub/members/members.repository.ts");
   assert.match(repoSrc, /assertActiveHubLocked\(\s*tx,\s*hubId/);
   assert.ok(repoSrc.includes("tx.hubMember.deleteMany({"));
-  assert.ok(repoSrc.includes("where: { id: memberId, hubId, isActive: true }"));
+  assert.ok(repoSrc.includes("where: { id: memberId, hubId, userId: requesterUserId, isActive: true }"));
+  assert.match(repoSrc, /tx\.hubMember\.findUniqueOrThrow\(\{[\s\S]*select:\s*\{/);
 
   const membersServiceSrc = readApiFile("src/modules/hub/members/members.service.ts");
   assert.ok(membersServiceSrc.includes("redactMemberPhoneNumbersForViewer("));
@@ -261,4 +272,84 @@ test("Google Drive email privacy redaction: self, TEACHER, CR, ADMIN see connect
     assert.equal(view[1].user?.googleDriveEmail, "s1.drive@gmail.com");
     assert.equal(view[2].user?.googleDriveEmail, null);
   }
+});
+
+test("Sub-cycle 3 transactional domain helpers enforce effective roles and RBAC boundaries", () => {
+  assert.equal(resolveEffectiveMemberRole("STUDENT", "TEACHER", false), "TEACHER");
+  assert.equal(resolveEffectiveMemberRole("STUDENT", "STUDENT", true), "CR");
+  assert.equal(resolveEffectiveMemberRole("STUDENT", "STUDENT", false), "STUDENT");
+  assert.equal(resolveEffectiveMemberRole("CR", "STUDENT", false), "CR");
+
+  assert.throws(
+    () =>
+      assertCanModifyMemberRole({
+        requesterUserId: "u1",
+        requesterRole: "TEACHER",
+        targetUserId: "u1",
+        targetHubRole: "TEACHER",
+        targetUserRole: "TEACHER",
+        newRole: "CR",
+      }),
+    /cannot change your own role/i,
+  );
+  assert.throws(
+    () =>
+      assertCanModifyMemberRole({
+        requesterUserId: "u1",
+        requesterRole: "TEACHER",
+        targetUserId: "s1",
+        targetHubRole: "STUDENT",
+        targetUserRole: "STUDENT",
+        newRole: "TEACHER",
+      }),
+    /Teacher account/,
+  );
+  assert.throws(
+    () =>
+      assertCanModifyMemberRole({
+        requesterUserId: "c1",
+        requesterRole: "CR",
+        targetUserId: "c2",
+        targetHubRole: "CR",
+        targetUserRole: "STUDENT",
+        newRole: "STUDENT",
+      }),
+    /another Class Representative/,
+  );
+  assert.doesNotThrow(() =>
+    assertCanModifyMemberRole({
+      requesterUserId: "t1",
+      requesterRole: "TEACHER",
+      targetUserId: "s1",
+      targetHubRole: "STUDENT",
+      targetUserRole: "STUDENT",
+      newRole: "CR",
+    }),
+  );
+
+  assert.throws(
+    () =>
+      assertCanRemoveOtherMember({
+        requesterRole: "TEACHER",
+        targetHubRole: "TEACHER",
+        targetUserRole: "TEACHER",
+      }),
+    /instructors cannot be removed/i,
+  );
+  assert.throws(
+    () =>
+      assertCanRemoveOtherMember({
+        requesterRole: "CR",
+        targetHubRole: "CR",
+        targetUserRole: "STUDENT",
+      }),
+    /another Class Representative/,
+  );
+  assert.doesNotThrow(() =>
+    assertCanRemoveOtherMember({
+      requesterRole: "CR",
+      targetHubRole: "STUDENT",
+      targetUserRole: "STUDENT",
+    }),
+  );
 });

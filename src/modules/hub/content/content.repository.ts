@@ -1,6 +1,7 @@
 import { Prisma } from "../../../../generated/prisma/client";
 import { prisma } from "../../../lib/prisma";
 import { AppError } from "../../../utils/AppError";
+import { assertNoNewCloudinaryAttachments } from "../hub-attachments";
 import {
   DEFAULT_ANNOUNCEMENTS_LIMIT,
   MAX_ANNOUNCEMENTS_LIMIT,
@@ -11,6 +12,8 @@ import {
   CreateAnnouncementPayload,
   UpdateAnnouncementPayload,
 } from "./content.schema";
+
+type StreamMemberRole = "TEACHER" | "CR" | "STUDENT";
 
 const assertActiveHubLocked = async (
   tx: Prisma.TransactionClient,
@@ -32,6 +35,26 @@ const assertActiveHubLocked = async (
   if (lockedHub.isArchived) {
     throw new AppError(archivedMessage, 400);
   }
+};
+
+const assertHubMemberRoleLocked = async (
+  tx: Prisma.TransactionClient,
+  userId: string,
+  hubId: string,
+  allowedRoles: ReadonlyArray<StreamMemberRole>,
+) => {
+  const member = await tx.hubMember.findUnique({
+    where: { userId_hubId: { userId, hubId } },
+    select: { role: true, isActive: true },
+  });
+
+  if (!member || !member.isActive) {
+    throw new AppError("You are not a member of this Course Hub.", 403);
+  }
+  if (!allowedRoles.includes(member.role as StreamMemberRole)) {
+    throw new AppError("Insufficient permissions for this action.", 403);
+  }
+  return member;
 };
 
 const getAnnouncementCreatorSelect = (hubId: string) => ({
@@ -59,10 +82,10 @@ const getCommentsInclude = (hubId: string) => ({
           select: getAnnouncementCreatorSelect(hubId),
         },
       },
-      orderBy: { createdAt: "asc" as const },
+      orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }],
     },
   },
-  orderBy: { createdAt: "asc" as const },
+  orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }],
 });
 
 export const createHubAnnouncement = (
@@ -73,6 +96,7 @@ export const createHubAnnouncement = (
 ) =>
   prisma.$transaction(async (tx) => {
     await assertActiveHubLocked(tx, hubId, archivedMessage);
+    await assertHubMemberRoleLocked(tx, userId, hubId, ["TEACHER", "CR"]);
 
     return tx.hubAnnouncement.create({
       data: {
@@ -95,15 +119,8 @@ export const createHubAnnouncement = (
     });
   });
 
-export const findAnnouncementById = (announcementId: string) =>
-  prisma.hubAnnouncement.findUnique({
-    where: { id: announcementId },
-    include: {
-      creator: { select: { id: true, name: true, image: true, role: true } },
-    },
-  });
-
 export const updateHubAnnouncement = (
+  userId: string,
   hubId: string,
   announcementId: string,
   data: UpdateAnnouncementPayload,
@@ -111,14 +128,27 @@ export const updateHubAnnouncement = (
 ) =>
   prisma.$transaction(async (tx) => {
     await assertActiveHubLocked(tx, hubId, archivedMessage);
+    const member = await assertHubMemberRoleLocked(tx, userId, hubId, [
+      "TEACHER",
+      "CR",
+    ]);
 
     const existing = await tx.hubAnnouncement.findFirst({
       where: { id: announcementId, hubId },
-      select: { id: true },
+      select: { id: true, creatorId: true, attachments: true },
     });
     if (!existing) {
       throw new AppError("Announcement not found", 404);
     }
+
+    if (existing.creatorId !== userId && member.role !== "TEACHER") {
+      throw new AppError("You can only edit your own announcements", 403);
+    }
+
+    assertNoNewCloudinaryAttachments(
+      data.attachments,
+      existing.attachments as { url?: string }[] | null,
+    );
 
     return tx.hubAnnouncement.update({
       where: { id: announcementId },
@@ -153,19 +183,31 @@ export const updateHubAnnouncement = (
   });
 
 export const deleteHubAnnouncement = (
+  userId: string,
   hubId: string,
   announcementId: string,
   archivedMessage: string,
 ) =>
   prisma.$transaction(async (tx) => {
     await assertActiveHubLocked(tx, hubId, archivedMessage);
+    const member = await assertHubMemberRoleLocked(tx, userId, hubId, [
+      "TEACHER",
+      "CR",
+    ]);
 
     const existing = await tx.hubAnnouncement.findFirst({
       where: { id: announcementId, hubId },
-      select: { id: true },
+      select: { id: true, creatorId: true },
     });
     if (!existing) {
       throw new AppError("Announcement not found", 404);
+    }
+
+    if (existing.creatorId !== userId && member.role !== "TEACHER") {
+      throw new AppError(
+        "You do not have permission to delete this announcement",
+        403,
+      );
     }
 
     return tx.hubAnnouncement.delete({
@@ -192,7 +234,7 @@ export const findAnnouncementsByHubId = async (
         },
         comments: getCommentsInclude(hubId),
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       skip,
       take: limit,
     }),
@@ -218,6 +260,12 @@ export const createAnnouncementComment = (
 ) =>
   prisma.$transaction(async (tx) => {
     await assertActiveHubLocked(tx, hubId, archivedMessage);
+    await assertHubMemberRoleLocked(
+      tx,
+      userId,
+      hubId,
+      parentId ? ["TEACHER", "CR"] : ["TEACHER", "CR", "STUDENT"],
+    );
 
     const existing = await tx.hubAnnouncement.findFirst({
       where: { id: announcementId, hubId },
@@ -225,6 +273,25 @@ export const createAnnouncementComment = (
     });
     if (!existing) {
       throw new AppError("Announcement not found in this Course Hub.", 404);
+    }
+
+    if (parentId) {
+      const parentComment = await tx.announcementComment.findFirst({
+        where: { id: parentId, announcementId },
+        select: { id: true, parentId: true },
+      });
+      if (!parentComment) {
+        throw new AppError(
+          "Parent comment not found for this announcement",
+          404,
+        );
+      }
+      if (parentComment.parentId) {
+        throw new AppError(
+          "Replies can only be made to top-level comments",
+          400,
+        );
+      }
     }
 
     return tx.announcementComment.create({
@@ -242,12 +309,8 @@ export const createAnnouncementComment = (
     });
   });
 
-export const findCommentById = (commentId: string) =>
-  prisma.announcementComment.findUnique({
-    where: { id: commentId },
-  });
-
 export const updateAnnouncementComment = (
+  userId: string,
   hubId: string,
   announcementId: string,
   commentId: string,
@@ -256,17 +319,30 @@ export const updateAnnouncementComment = (
 ) =>
   prisma.$transaction(async (tx) => {
     await assertActiveHubLocked(tx, hubId, archivedMessage);
+    await assertHubMemberRoleLocked(tx, userId, hubId, [
+      "TEACHER",
+      "CR",
+      "STUDENT",
+    ]);
+
+    const announcement = await tx.hubAnnouncement.findFirst({
+      where: { id: announcementId, hubId },
+      select: { id: true },
+    });
+    if (!announcement) {
+      throw new AppError("Announcement not found in this Course Hub.", 404);
+    }
 
     const existing = await tx.announcementComment.findFirst({
-      where: {
-        id: commentId,
-        announcementId,
-        announcement: { hubId },
-      },
-      select: { id: true },
+      where: { id: commentId, announcementId },
+      select: { id: true, authorId: true },
     });
     if (!existing) {
       throw new AppError("Comment not found for this announcement", 404);
+    }
+
+    if (existing.authorId !== userId) {
+      throw new AppError("You can only edit your own comments", 403);
     }
 
     return tx.announcementComment.update({
@@ -281,6 +357,7 @@ export const updateAnnouncementComment = (
   });
 
 export const deleteAnnouncementComment = (
+  userId: string,
   hubId: string,
   announcementId: string,
   commentId: string,
@@ -288,17 +365,30 @@ export const deleteAnnouncementComment = (
 ) =>
   prisma.$transaction(async (tx) => {
     await assertActiveHubLocked(tx, hubId, archivedMessage);
+    const member = await assertHubMemberRoleLocked(tx, userId, hubId, [
+      "TEACHER",
+      "CR",
+      "STUDENT",
+    ]);
+
+    const announcement = await tx.hubAnnouncement.findFirst({
+      where: { id: announcementId, hubId },
+      select: { id: true },
+    });
+    if (!announcement) {
+      throw new AppError("Announcement not found in this Course Hub.", 404);
+    }
 
     const existing = await tx.announcementComment.findFirst({
-      where: {
-        id: commentId,
-        announcementId,
-        announcement: { hubId },
-      },
-      select: { id: true },
+      where: { id: commentId, announcementId },
+      select: { id: true, authorId: true },
     });
     if (!existing) {
       throw new AppError("Comment not found for this announcement", 404);
+    }
+
+    if (existing.authorId !== userId && member.role !== "TEACHER") {
+      throw new AppError("You can only delete your own comments", 403);
     }
 
     return tx.announcementComment.delete({

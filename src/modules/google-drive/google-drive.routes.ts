@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { RequestHandler, Router } from "express";
 import { requireAuth } from "../../middleware/auth.middleware";
 import { validateRequest } from "../../middleware/validateRequest";
 import {
@@ -17,7 +17,13 @@ import {
 
 const router = Router();
 
-const driveAuthUrlLimiter = rateLimit({
+export const setDriveNoStoreHeaders: RequestHandler = (_req, res, next) => {
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("Pragma", "no-cache");
+  next();
+};
+
+export const driveAuthUrlLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 20,
   keyGenerator: createUserKeyGenerator("google-drive-auth-url"),
@@ -27,9 +33,9 @@ const driveAuthUrlLimiter = rateLimit({
   },
 });
 
-const driveCallbackLimiter = rateLimit({
+export const driveCallbackLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 30,
+  limit: 250,
   keyGenerator: (req) => `google-drive-callback:ip:${resolveClientIp(req)}`,
   message: {
     success: false,
@@ -37,7 +43,7 @@ const driveCallbackLimiter = rateLimit({
   },
 });
 
-const driveTokenLimiter = rateLimit({
+export const driveTokenLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 60,
   keyGenerator: createUserKeyGenerator("google-drive-access-token"),
@@ -47,7 +53,7 @@ const driveTokenLimiter = rateLimit({
   },
 });
 
-const driveDisconnectLimiter = rateLimit({
+export const driveDisconnectLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 20,
   keyGenerator: createUserKeyGenerator("google-drive-disconnect"),
@@ -56,6 +62,8 @@ const driveDisconnectLimiter = rateLimit({
     message: "Too many disconnect requests. Please wait a moment.",
   },
 });
+
+router.use(setDriveNoStoreHeaders);
 
 router.get("/status", requireAuth, getDriveStatus);
 router.post(

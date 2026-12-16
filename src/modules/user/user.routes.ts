@@ -18,7 +18,6 @@ import {
   adminUpdateTeacherProfileSchema,
   adminUpdateStudentProfileSchema,
   maintenanceCleanupSchema,
-  updateGoogleDriveStatusSchema,
   deleteMyAccountSchema,
   profileImageBodySchema,
 } from "./user.schema";
@@ -31,7 +30,6 @@ import {
   adminUpdateTeacherProfile,
   adminUpdateStudentProfile,
   updateUserProfileImage,
-  updateGoogleDriveConnectionStatus,
   runMaintenanceCleanup,
   getUgcTermsStatus,
   acceptUgcTerms,
@@ -46,16 +44,6 @@ const ugcTermsLimiter = rateLimit({
   message: {
     success: false,
     message: "Too many Community Guidelines requests. Please try again later.",
-  },
-});
-
-export const googleDriveStatusLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 30,
-  keyGenerator: createUserKeyGenerator("user-google-drive-status"),
-  message: {
-    success: false,
-    message: "Too many Google Drive status updates. Please wait a few minutes.",
   },
 });
 
@@ -126,14 +114,6 @@ router.patch(
   normalizeSingleFile,
   validateRequest(profileImageBodySchema),
   updateUserProfileImage,
-);
-
-router.patch(
-  "/me/google-drive-status",
-  requireAuth,
-  googleDriveStatusLimiter,
-  validateRequest(updateGoogleDriveStatusSchema),
-  updateGoogleDriveConnectionStatus,
 );
 
 // GET /api/users/me/ugc-terms & POST /api/users/me/ugc-terms - Community Guidelines Acceptance

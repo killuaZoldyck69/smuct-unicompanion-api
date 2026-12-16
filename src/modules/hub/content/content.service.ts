@@ -1,9 +1,9 @@
 import {
-  assertActiveHub,
   dispatchHubNotification,
   invalidateHubCaches,
   verifyHubRole,
 } from "../hub.service";
+import * as hubRepo from "../hub.repository";
 import { appCache } from "../../../lib/cache";
 import { AppError } from "../../../utils/AppError";
 import * as contentRepository from "./content.repository";
@@ -14,6 +14,8 @@ import {
 import {
   DEFAULT_ANNOUNCEMENTS_LIMIT,
   MAX_ANNOUNCEMENTS_LIMIT,
+  MAX_ANNOUNCEMENTS_PAGE,
+  MAX_CACHED_ANNOUNCEMENTS_PAGE,
   MAX_COMMENT_LENGTH,
   sanitizePlainTextInput,
   validateAndSanitizeAnnouncementContent,
@@ -31,7 +33,6 @@ export const createAnnouncement = async (
   await verifyHubRole(userId, hubId, ["TEACHER", "CR"]);
   const archivedMessage =
     "Archived Course Hubs are read-only and cannot receive new announcements.";
-  await assertActiveHub(hubId, archivedMessage);
 
   const sanitized = validateAndSanitizeAnnouncementContent(data.content);
   if (sanitized.error || !sanitized.cleanHtml || !sanitized.plainText) {
@@ -78,22 +79,9 @@ export const updateAnnouncement = async (
   announcementId: string,
   data: UpdateAnnouncementPayload,
 ) => {
-  const member = await verifyHubRole(userId, hubId, ["TEACHER", "CR"]);
+  await verifyHubRole(userId, hubId, ["TEACHER", "CR"]);
   const archivedMessage =
     "Archived Course Hubs are read-only and announcements cannot be edited.";
-  await assertActiveHub(hubId, archivedMessage);
-
-  const announcement =
-    await contentRepository.findAnnouncementById(announcementId);
-  if (!announcement || announcement.hubId !== hubId) {
-    throw new AppError("Announcement not found", 404);
-  }
-
-  const isCreator = announcement.creatorId === userId;
-  const isTeacher = member.role === "TEACHER";
-  if (!isCreator && !isTeacher) {
-    throw new AppError("You can only edit your own announcements", 403);
-  }
 
   let nextContent = data.content;
   if (data.content !== undefined) {
@@ -107,12 +95,8 @@ export const updateAnnouncement = async (
     nextContent = sanitized.cleanHtml;
   }
 
-  assertNoNewCloudinaryAttachments(
-    data.attachments,
-    announcement.attachments as { url?: string }[] | null,
-  );
-
   const updated = await contentRepository.updateHubAnnouncement(
+    userId,
     hubId,
     announcementId,
     {
@@ -137,27 +121,12 @@ export const deleteAnnouncement = async (
   hubId: string,
   announcementId: string,
 ) => {
-  const member = await verifyHubRole(userId, hubId, ["TEACHER", "CR"]);
+  await verifyHubRole(userId, hubId, ["TEACHER", "CR"]);
   const archivedMessage =
     "Archived Course Hubs are read-only and announcements cannot be deleted.";
-  await assertActiveHub(hubId, archivedMessage);
-
-  const announcement =
-    await contentRepository.findAnnouncementById(announcementId);
-  if (!announcement || announcement.hubId !== hubId) {
-    throw new AppError("Announcement not found", 404);
-  }
-
-  const isCreator = announcement.creatorId === userId;
-  const isTeacher = member.role === "TEACHER";
-  if (!isCreator && !isTeacher) {
-    throw new AppError(
-      "You do not have permission to delete this announcement",
-      403,
-    );
-  }
 
   const deleted = await contentRepository.deleteHubAnnouncement(
+    userId,
     hubId,
     announcementId,
     archivedMessage,
@@ -171,11 +140,30 @@ export const getAnnouncements = async (
   hubId: string,
   pagination?: { page?: number; limit?: number },
 ) => {
-  await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT", "ADMIN"]);
+  const access = await verifyHubRole(userId, hubId, [
+    "TEACHER",
+    "CR",
+    "STUDENT",
+    "ADMIN",
+  ]);
+  if (access.role === "ADMIN") {
+    const existingHub = await hubRepo.findHubStatusById(hubId);
+    if (!existingHub) {
+      throw new AppError("Course Hub not found.", 404);
+    }
+  }
+
   const limit = pagination?.limit
     ? Math.max(1, Math.min(MAX_ANNOUNCEMENTS_LIMIT, pagination.limit))
     : DEFAULT_ANNOUNCEMENTS_LIMIT;
-  const page = pagination?.page ? Math.max(1, pagination.page) : 1;
+  const page = pagination?.page
+    ? Math.max(1, Math.min(MAX_ANNOUNCEMENTS_PAGE, pagination.page))
+    : 1;
+
+  if (page > MAX_CACHED_ANNOUNCEMENTS_PAGE) {
+    return contentRepository.findAnnouncementsByHubId(hubId, { page, limit });
+  }
+
   const cacheKey = `hub:${hubId}:announcements:p=${page}:l=${limit}`;
 
   return appCache.getOrSet(
@@ -200,13 +188,6 @@ export const commentOnAnnouncement = async (
 
   const archivedMessage =
     "Archived Course Hubs are read-only and comments are disabled.";
-  await assertActiveHub(hubId, archivedMessage);
-
-  const announcement =
-    await contentRepository.findAnnouncementById(announcementId);
-  if (!announcement || announcement.hubId !== hubId) {
-    throw new AppError("Announcement not found in this Course Hub.", 404);
-  }
 
   const cleanComment = sanitizePlainTextInput(
     content,
@@ -218,17 +199,6 @@ export const commentOnAnnouncement = async (
       cleanComment.error || "Comment content cannot be empty.",
       400,
     );
-  }
-
-  if (parentId) {
-    const parentComment = await contentRepository.findCommentById(parentId);
-    if (!parentComment || parentComment.announcementId !== announcementId) {
-      throw new AppError("Parent comment not found for this announcement", 404);
-    }
-
-    if (parentComment.parentId) {
-      throw new AppError("Replies can only be made to top-level comments", 400);
-    }
   }
 
   const comment = await contentRepository.createAnnouncementComment(
@@ -254,22 +224,6 @@ export const editAnnouncementComment = async (
   await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT"]);
   const archivedMessage =
     "Archived Course Hubs are read-only and comments cannot be edited.";
-  await assertActiveHub(hubId, archivedMessage);
-
-  const announcement =
-    await contentRepository.findAnnouncementById(announcementId);
-  if (!announcement || announcement.hubId !== hubId) {
-    throw new AppError("Announcement not found in this Course Hub.", 404);
-  }
-
-  const comment = await contentRepository.findCommentById(commentId);
-  if (!comment || comment.announcementId !== announcementId) {
-    throw new AppError("Comment not found for this announcement", 404);
-  }
-
-  if (comment.authorId !== userId) {
-    throw new AppError("You can only edit your own comments", 403);
-  }
 
   const cleanComment = sanitizePlainTextInput(
     content,
@@ -284,6 +238,7 @@ export const editAnnouncementComment = async (
   }
 
   const updated = await contentRepository.updateAnnouncementComment(
+    userId,
     hubId,
     announcementId,
     commentId,
@@ -301,29 +256,12 @@ export const removeAnnouncementComment = async (
   announcementId: string,
   commentId: string,
 ) => {
-  const member = await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT"]);
+  await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT"]);
   const archivedMessage =
     "Archived Course Hubs are read-only and comments cannot be deleted.";
-  await assertActiveHub(hubId, archivedMessage);
-
-  const announcement =
-    await contentRepository.findAnnouncementById(announcementId);
-  if (!announcement || announcement.hubId !== hubId) {
-    throw new AppError("Announcement not found in this Course Hub.", 404);
-  }
-
-  const comment = await contentRepository.findCommentById(commentId);
-  if (!comment || comment.announcementId !== announcementId) {
-    throw new AppError("Comment not found for this announcement", 404);
-  }
-
-  const isAuthor = comment.authorId === userId;
-  const isTeacher = member.role === "TEACHER";
-  if (!isAuthor && !isTeacher) {
-    throw new AppError("You can only delete your own comments", 403);
-  }
 
   await contentRepository.deleteAnnouncementComment(
+    userId,
     hubId,
     announcementId,
     commentId,

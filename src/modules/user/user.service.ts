@@ -226,22 +226,6 @@ export const getAllUsersService = async (query?: GetUsersQuery) => {
   return appCache.getOrSet(cacheKey, fetchUsers, 60);
 };
 
-export const updateGoogleDriveConnectionStatusService = async (
-  userId: string,
-  isConnected: boolean,
-  email?: string | null,
-) => {
-  const result = await userRepository.updateGoogleDriveConnectionStatus(
-    userId,
-    isConnected,
-    email,
-  );
-  if (result.changed) {
-    appCache.delPattern(/^hub:/);
-  }
-  return result;
-};
-
 export const restrictUserService = async (
   id: string,
   callerId: string,

@@ -287,7 +287,6 @@ export const updateHubSchema = z.object({
         `Cannot exceed ${CLASS_NOTICE_LIMITS.maxScheduleSlots} class slots`,
       )
       .optional(),
-    isReviewOpen: z.boolean().optional(),
     termExams: z
       .array(termExamItemSchema)
       .max(
@@ -312,6 +311,8 @@ export const updateHubSchema = z.object({
       .transform((val) => (val === null ? [] : val)),
     meetUrl: optionalSafeMeetUrlSchema,
     isClassLive: z.boolean().optional(),
+  }).refine((body) => Object.keys(body).length > 0, {
+    message: "At least one field must be provided to update the course hub.",
   }),
 });
 
@@ -338,7 +339,7 @@ export const getAvailableTeachersQuerySchema = z.object({
   query: z.object({
     search: z.string().trim().max(100).optional(),
     department: z.string().trim().max(100).optional(),
-    page: z.coerce.number().int().min(1).default(1),
+    page: z.coerce.number().int().min(1).max(200, "Page must not exceed 200").default(1),
     limit: z.coerce.number().int().min(1).max(50).default(20),
   }),
 });

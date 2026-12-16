@@ -3,6 +3,11 @@ import { prisma } from "../../../lib/prisma";
 import { AppError } from "../../../utils/AppError";
 import { HubRole } from "../../../constants/enums";
 import { hubMemberUserSelect } from "../hub.repository";
+import {
+  assertCanModifyMemberRole,
+  assertCanRemoveOtherMember,
+  resolveEffectiveMemberRole,
+} from "./members.domain";
 
 export const MAX_HUB_MEMBERS_LIST = 300;
 
@@ -28,33 +33,49 @@ async function assertActiveHubLocked(
   }
 }
 
-export const findActiveMemberByHubAndId = (
+async function verifyActiveManagerLocked(
+  tx: Prisma.TransactionClient,
   hubId: string,
-  memberId: string,
-) =>
-  prisma.hubMember.findFirst({
-    where: { id: memberId, hubId, isActive: true },
+  requesterUserId: string,
+): Promise<string> {
+  const requester = await tx.hubMember.findUnique({
+    where: { userId_hubId: { userId: requesterUserId, hubId } },
     select: {
-      id: true,
-      userId: true,
-      hubId: true,
-      role: true,
       isActive: true,
+      role: true,
       user: {
         select: {
-          id: true,
-          name: true,
           role: true,
+          isRestricted: true,
+          studentProfile: { select: { isCR: true } },
         },
       },
     },
   });
+  if (!requester || !requester.isActive || requester.user.isRestricted) {
+    throw new AppError(
+      "You do not have permission to perform this action in this hub.",
+      403,
+    );
+  }
+  const effectiveRole = resolveEffectiveMemberRole(
+    requester.role,
+    requester.user.role,
+    requester.user.studentProfile?.isCR,
+  );
+  if (effectiveRole !== HubRole.TEACHER && effectiveRole !== HubRole.CR) {
+    throw new AppError(
+      "You do not have permission to perform this action in this hub.",
+      403,
+    );
+  }
+  return effectiveRole;
+}
 
 export const updateMemberRoleAtomic = (
   hubId: string,
   memberId: string,
   role: HubRole,
-  requesterRole: string,
   requesterUserId: string,
 ) =>
   prisma.$transaction(async (tx) => {
@@ -62,6 +83,71 @@ export const updateMemberRoleAtomic = (
       tx,
       hubId,
       "Archived course hubs cannot modify member roles.",
+    );
+    const requesterRole = await verifyActiveManagerLocked(
+      tx,
+      hubId,
+      requesterUserId,
+    );
+
+    const target = await tx.hubMember.findFirst({
+      where: { id: memberId, hubId, isActive: true },
+      select: {
+        id: true,
+        userId: true,
+        role: true,
+        user: { select: { role: true } },
+      },
+    });
+    if (!target) {
+      throw new AppError("Member not found in this course hub.", 404);
+    }
+
+    assertCanModifyMemberRole({
+      requesterUserId,
+      requesterRole,
+      targetUserId: target.userId,
+      targetHubRole: target.role,
+      targetUserRole: target.user.role,
+      newRole: role,
+    });
+
+    const result = await tx.hubMember.updateMany({
+      where: { id: memberId, hubId, isActive: true },
+      data: { role },
+    });
+    if (result.count === 0) {
+      throw new AppError("Member not found in this course hub.", 404);
+    }
+
+    return tx.hubMember.findUniqueOrThrow({
+      where: { id: memberId },
+      select: {
+        id: true,
+        userId: true,
+        hubId: true,
+        role: true,
+        isActive: true,
+        joinedAt: true,
+      },
+    });
+  });
+
+export const deactivateMemberAtomic = (
+  hubId: string,
+  memberId: string,
+  requesterUserId: string,
+) =>
+  prisma.$transaction(async (tx) => {
+    await assertActiveHubLocked(
+      tx,
+      hubId,
+      "Archived course hubs cannot remove members.",
+    );
+    const requesterRole = await verifyActiveManagerLocked(
+      tx,
+      hubId,
+      requesterUserId,
     );
 
     const target = await tx.hubMember.findFirst({
@@ -77,77 +163,16 @@ export const updateMemberRoleAtomic = (
       throw new AppError("Member not found in this course hub.", 404);
     }
     if (target.userId === requesterUserId) {
-      throw new AppError("You cannot change your own role in this hub.", 403);
-    }
-    if (role === "TEACHER" && target.user.role !== "TEACHER") {
       throw new AppError(
-        "Only users with a Teacher account can be course instructors.",
-        403,
+        "Use the self-leave flow to leave this course hub.",
+        400,
       );
     }
-    if (target.role === "TEACHER" || target.user.role === "TEACHER") {
-      throw new AppError(
-        "A Teacher account must retain the course instructor role.",
-        403,
-      );
-    }
-    if (requesterRole === "CR" && target.role === "CR") {
-      throw new AppError(
-        "Class Representatives cannot modify another Class Representative.",
-        403,
-      );
-    }
-
-    const result = await tx.hubMember.updateMany({
-      where: { id: memberId, hubId, isActive: true },
-      data: { role },
+    assertCanRemoveOtherMember({
+      requesterRole,
+      targetHubRole: target.role,
+      targetUserRole: target.user.role,
     });
-    if (result.count === 0) {
-      throw new AppError("Member not found in this course hub.", 404);
-    }
-
-    return tx.hubMember.findUniqueOrThrow({ where: { id: memberId } });
-  });
-
-export const deactivateMemberAtomic = (
-  hubId: string,
-  memberId: string,
-  requesterRole: string,
-  requesterUserId: string,
-) =>
-  prisma.$transaction(async (tx) => {
-    await assertActiveHubLocked(
-      tx,
-      hubId,
-      "Archived course hubs cannot remove members.",
-    );
-
-    const target = await tx.hubMember.findFirst({
-      where: { id: memberId, hubId, isActive: true },
-      select: {
-        id: true,
-        userId: true,
-        role: true,
-        user: { select: { role: true } },
-      },
-    });
-    if (!target) {
-      throw new AppError("Member not found in this course hub.", 404);
-    }
-    if (target.userId !== requesterUserId) {
-      if (target.role === "TEACHER" || target.user.role === "TEACHER") {
-        throw new AppError(
-          "Course instructors cannot be removed by others; instructors can only leave voluntarily.",
-          403,
-        );
-      }
-      if (requesterRole === "CR" && target.role === "CR") {
-        throw new AppError(
-          "Class Representatives cannot remove another Class Representative.",
-          403,
-        );
-      }
-    }
 
     const result = await tx.hubMember.updateMany({
       where: { id: memberId, hubId, isActive: true },
@@ -165,7 +190,7 @@ export const deactivateMemberAtomic = (
 export const leaveHubMemberAtomic = (
   hubId: string,
   memberId: string,
-  isTeacher: boolean,
+  requesterUserId: string,
 ) =>
   prisma.$transaction(async (tx) => {
     const [lockedHub] = await tx.$queryRaw<Array<{ id: string }>>`
@@ -179,7 +204,15 @@ export const leaveHubMemberAtomic = (
       throw new AppError("Course Hub not found.", 404);
     }
 
-    if (isTeacher) {
+    const target = await tx.hubMember.findFirst({
+      where: { id: memberId, hubId, userId: requesterUserId, isActive: true },
+      select: { id: true, role: true },
+    });
+    if (!target) {
+      throw new AppError("Member not found in this course hub.", 404);
+    }
+
+    if (target.role === HubRole.TEACHER) {
       const activeTeacherCount = await tx.hubMember.count({
         where: {
           hubId,
@@ -196,7 +229,7 @@ export const leaveHubMemberAtomic = (
     }
 
     const deleted = await tx.hubMember.deleteMany({
-      where: { id: memberId, hubId, isActive: true },
+      where: { id: memberId, hubId, userId: requesterUserId, isActive: true },
     });
     if (deleted.count === 0) {
       throw new AppError("Member not found in this course hub.", 404);

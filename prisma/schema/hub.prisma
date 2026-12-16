@@ -115,7 +115,7 @@ model AnnouncementComment {
 
   @@index([announcementId])
   @@index([announcementId, parentId, createdAt])
-  @@index([parentId])
+  @@index([parentId, createdAt])
 }
 
 model HubDiscussion {

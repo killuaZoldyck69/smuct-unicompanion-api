@@ -8,6 +8,7 @@ import {
   decryptDriveToken,
   encryptDriveToken,
   isAllowedDriveReturnUrl,
+  parseGoogleIdTokenClaims,
   signDriveOAuthState,
   verifyDriveOAuthState,
 } from "./google-drive.crypto";
@@ -26,6 +27,7 @@ interface GoogleTokenResponse {
   access_token?: string;
   expires_in?: number;
   refresh_token?: string;
+  id_token?: string;
   error?: string;
 }
 
@@ -33,6 +35,71 @@ interface GoogleUserInfoResponse {
   email?: string;
   name?: string;
   picture?: string;
+}
+
+export interface ExistingDriveAccountState {
+  googleDriveEmail: string | null;
+  googleDriveName: string | null;
+  googleDriveAvatarUrl: string | null;
+  googleDriveRefreshTokenEnc: string | null;
+}
+
+export interface VerifiedGoogleProfile {
+  email?: string;
+  name?: string;
+  picture?: string;
+}
+
+export function isRevokedDriveRefreshError(errorCode?: string): boolean {
+  return errorCode === "invalid_grant" || errorCode === "invalid_token";
+}
+
+export function resolveDriveCallbackAccountState(
+  existing: ExistingDriveAccountState | null,
+  verifiedProfile: VerifiedGoogleProfile,
+  newRefreshToken?: string,
+): {
+  isSameAccount: boolean;
+  reuseExistingRefreshToken: boolean;
+  shouldRevokePreviousToken: boolean;
+  email: string | null;
+  name: string | null;
+  avatarUrl: string | null;
+} {
+  const prevEmail = existing?.googleDriveEmail?.trim().toLowerCase() || null;
+  const nextEmail = verifiedProfile.email?.trim().toLowerCase() || null;
+  const isSameAccount = Boolean(prevEmail && nextEmail && prevEmail === nextEmail);
+  const reuseExistingRefreshToken = Boolean(
+    !newRefreshToken && existing?.googleDriveRefreshTokenEnc && isSameAccount,
+  );
+  // Revoking a Google refresh token revokes the entire grant for (client_id, Google user),
+  // so only revoke the prior token when switching to a confirmed different Google account.
+  const shouldRevokePreviousToken = Boolean(
+    existing?.googleDriveRefreshTokenEnc &&
+      newRefreshToken &&
+      prevEmail &&
+      nextEmail &&
+      !isSameAccount,
+  );
+
+  const verifiedEmail = verifiedProfile.email?.trim() || null;
+  const verifiedName = verifiedProfile.name?.trim() || null;
+  const verifiedPicture = verifiedProfile.picture?.trim() || null;
+
+  return {
+    isSameAccount,
+    reuseExistingRefreshToken,
+    shouldRevokePreviousToken,
+    email: isSameAccount
+      ? (verifiedEmail ?? existing?.googleDriveEmail ?? null)
+      : verifiedEmail,
+    name: isSameAccount
+      ? (verifiedName ?? existing?.googleDriveName ?? null)
+      : verifiedName,
+    avatarUrl: isSameAccount
+      ? (verifiedPicture ?? existing?.googleDriveAvatarUrl ?? null)
+      : verifiedPicture,
+  };
 }
 
 async function fetchWithTimeout(
@@ -66,10 +133,8 @@ function requireGoogleOAuthConfig(): {
   const clientId = envConfig.GOOGLE_CLIENT_ID.trim();
   const clientSecret = envConfig.GOOGLE_CLIENT_SECRET.trim();
   if (!clientId || !clientSecret) {
-    throw new AppError(
-      "Google Drive OAuth is not configured on the server. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.",
-      503,
-    );
+    console.error("[GoogleDrive] OAuth credentials are not configured.");
+    throw new AppError("Google Drive integration is currently unavailable.", 503);
   }
   return {
     clientId,
@@ -290,7 +355,22 @@ export async function handleDriveOAuthCallbackService(params: {
     };
   }
 
+  const idTokenClaims = parseGoogleIdTokenClaims(
+    tokenData.id_token,
+    config.clientId,
+  );
   const userInfo = await fetchGoogleUserInfoBestEffort(tokenData.access_token);
+  const verifiedProfile: VerifiedGoogleProfile = {
+    email: userInfo.email?.trim() || idTokenClaims.email,
+    name: userInfo.name?.trim() || idTokenClaims.name,
+    picture: userInfo.picture?.trim() || idTokenClaims.picture,
+  };
+
+  const accountState = resolveDriveCallbackAccountState(
+    existing,
+    verifiedProfile,
+    tokenData.refresh_token,
+  );
 
   let encryptedRefreshToken: string | null = null;
   if (tokenData.refresh_token) {
@@ -299,10 +379,8 @@ export async function handleDriveOAuthCallbackService(params: {
       envConfig.BETTER_AUTH_SECRET,
     );
   } else if (
-    existing?.googleDriveRefreshTokenEnc &&
-    (!userInfo.email ||
-      !existing.googleDriveEmail ||
-      existing.googleDriveEmail.toLowerCase() === userInfo.email.toLowerCase())
+    accountState.reuseExistingRefreshToken &&
+    existing?.googleDriveRefreshTokenEnc
   ) {
     encryptedRefreshToken = existing.googleDriveRefreshTokenEnc;
   }
@@ -316,32 +394,25 @@ export async function handleDriveOAuthCallbackService(params: {
     };
   }
 
-  const email = userInfo.email ?? existing?.googleDriveEmail ?? null;
-  const name = userInfo.name ?? existing?.googleDriveName ?? null;
-  const avatarUrl = userInfo.picture ?? existing?.googleDriveAvatarUrl ?? null;
-
   const previousEncryptedRefreshToken =
     existing?.googleDriveRefreshTokenEnc ?? null;
 
   await driveRepo.saveUserDriveConnection(statePayload.userId, {
-    email,
-    name,
-    avatarUrl,
+    email: accountState.email,
+    name: accountState.name,
+    avatarUrl: accountState.avatarUrl,
     encryptedRefreshToken,
   });
   appCache.delPattern(/^hub:/);
 
-  if (
-    previousEncryptedRefreshToken &&
-    previousEncryptedRefreshToken !== encryptedRefreshToken
-  ) {
+  if (accountState.shouldRevokePreviousToken && previousEncryptedRefreshToken) {
     void revokeEncryptedDriveTokenBestEffort(previousEncryptedRefreshToken);
   }
 
   return {
     redirectUrl: appendHashParams(statePayload.returnUrl, {
       drive_connected: "1",
-      ...(email ? { email } : {}),
+      ...(accountState.email ? { email: accountState.email } : {}),
     }),
   };
 }
@@ -383,25 +454,30 @@ export async function mintFreshDriveAccessTokenService(userId: string) {
     return { connected: false as const, revoked: true };
   }
 
-  const res = await fetchWithTimeout(GOOGLE_TOKEN_ENDPOINT, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_id: clientId,
-      client_secret: clientSecret,
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-    }).toString(),
-  });
+  let res: Response;
+  try {
+    res = await fetchWithTimeout(GOOGLE_TOKEN_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+      }).toString(),
+    });
+  } catch (err) {
+    console.error("[GoogleDrive] Token refresh request failed", {
+      userId,
+      errorName: err instanceof Error ? err.name : "unknown",
+    });
+    throw new AppError("Could not reach Google Drive. Please try again.", 502);
+  }
 
   const data = (await res.json().catch(() => ({}))) as GoogleTokenResponse;
 
   if (!res.ok || !data.access_token) {
-    if (
-      res.status === 400 ||
-      res.status === 401 ||
-      data.error === "invalid_grant"
-    ) {
+    if (isRevokedDriveRefreshError(data.error)) {
       await driveRepo.clearUserDriveConnection(userId);
       appCache.delPattern(/^hub:/);
       return { connected: false as const, revoked: true };

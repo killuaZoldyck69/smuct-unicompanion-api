@@ -50,11 +50,7 @@ export const getAdminCourseHubs = catchAsync(
 
     const result = await adminService.getAdminCourseHubsService(query);
 
-    // Private cache with stale-while-revalidate for snappy admin experience
-    res.setHeader(
-      "Cache-Control",
-      "private, max-age=30, stale-while-revalidate=60",
-    );
+    res.setHeader("Cache-Control", "private, no-cache");
 
     res.status(200).json({
       success: true,

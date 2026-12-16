@@ -18,6 +18,7 @@ import {
   MAX_ANNOUNCEMENT_HTML_LENGTH,
   MAX_ANNOUNCEMENT_PLAIN_LENGTH,
   MAX_ANNOUNCEMENTS_LIMIT,
+  MAX_ANNOUNCEMENTS_PAGE,
   MAX_COMMENT_LENGTH,
   isSafeHttpUrl,
   sanitizeAnnouncementHtml,
@@ -116,12 +117,30 @@ test("API-16: Stream Zod schemas enforce strict UUID params, bounded query, and 
     false,
   );
 
+  assert.equal(DEFAULT_ANNOUNCEMENTS_LIMIT, 20);
+  assert.equal(MAX_ANNOUNCEMENTS_LIMIT, 50);
+  assert.equal(MAX_ANNOUNCEMENTS_PAGE, 200);
+
   assert.equal(
     getAnnouncementsQuerySchema.safeParse({
       params: { id: VALID_HUB_ID },
       query: { page: "2", limit: String(MAX_ANNOUNCEMENTS_LIMIT) },
     }).success,
     true,
+  );
+  assert.equal(
+    getAnnouncementsQuerySchema.safeParse({
+      params: { id: VALID_HUB_ID },
+      query: { page: "201", limit: "20" },
+    }).success,
+    false,
+  );
+  assert.equal(
+    getAnnouncementsQuerySchema.safeParse({
+      params: { id: VALID_HUB_ID },
+      query: { page: "1", limit: "51" },
+    }).success,
+    false,
   );
   assert.equal(
     getAnnouncementsQuerySchema.safeParse({
@@ -173,6 +192,13 @@ test("API-16: Stream Zod schemas enforce strict UUID params, bounded query, and 
       body: { attachedLinkUrl: null, attachedLinkTitle: null },
     }).success,
     true,
+  );
+  assert.equal(
+    updateAnnouncementSchema.safeParse({
+      params: { id: VALID_HUB_ID, announcementId: VALID_ANNOUNCEMENT_ID },
+      body: {},
+    }).success,
+    false,
   );
 
   assert.equal(
@@ -276,26 +302,28 @@ test("API-6 & Stream contract: read guards, cross-hub IDOR checks, archived lock
   assert.equal(schemaSrc.includes("createAnnouncementCommentSchema"), false);
 
   // Membership, cross-hub IDOR, row locking, caching, and archived hub locks verified
-  assert.match(serviceSrc, /getAnnouncements[\s\S]*?verifyHubRole\(userId,\s*hubId,\s*\["TEACHER",\s*"CR",\s*"STUDENT",\s*"ADMIN"\]\)/);
+  assert.match(controllerSrc, /res\.setHeader\("Cache-Control",\s*"private, no-store"\)/);
+  assert.match(serviceSrc, /getAnnouncements[\s\S]*?verifyHubRole\(userId,\s*hubId,\s*\[\s*"TEACHER",\s*"CR",\s*"STUDENT",\s*"ADMIN",?\s*\]\)/);
+  assert.match(serviceSrc, /getAnnouncements[\s\S]*?findHubStatusById\(hubId\)/);
+  assert.match(serviceSrc, /getAnnouncements[\s\S]*?MAX_CACHED_ANNOUNCEMENTS_PAGE/);
   assert.match(serviceSrc, /getAnnouncements[\s\S]*?appCache\.getOrSet/);
   assert.match(serviceSrc, /editAnnouncementComment[\s\S]*?verifyHubRole\(userId,\s*hubId,\s*\["TEACHER",\s*"CR",\s*"STUDENT"\]\)/);
   assert.match(serviceSrc, /removeAnnouncementComment[\s\S]*?verifyHubRole\(userId,\s*hubId,\s*\["TEACHER",\s*"CR",\s*"STUDENT"\]\)/);
   assert.match(serviceSrc, /updateAnnouncement[\s\S]*?verifyHubRole\(userId,\s*hubId,\s*\["TEACHER",\s*"CR"\]\)/);
   assert.match(serviceSrc, /deleteAnnouncement[\s\S]*?verifyHubRole\(userId,\s*hubId,\s*\["TEACHER",\s*"CR"\]\)/);
-  assert.match(serviceSrc, /announcement\.hubId !== hubId/);
 
-  const assertActiveHubCount = (serviceSrc.match(/assertActiveHub\(/g) || []).length;
-  assert.ok(
-    assertActiveHubCount >= 6,
-    `Expected assertActiveHub on all 6 announcement/comment mutations, got ${assertActiveHubCount}`,
-  );
-
-  // Repository bounds, FOR UPDATE row-lock transaction, and index
-  assert.match(repoSrc, /assertActiveHubLocked/);
-  assert.match(repoSrc, /FOR UPDATE/);
+  // All 6 write transactions enforce FOR UPDATE active hub lock + in-tx membership/role lock + parentId inside tx
+  const activeLockCount = (repoSrc.match(/await assertActiveHubLocked\(/g) || []).length;
+  const roleLockCount = (repoSrc.match(/await assertHubMemberRoleLocked\(/g) || []).length;
+  assert.ok(activeLockCount >= 6, `Expected assertActiveHubLocked on all 6 writes, got ${activeLockCount}`);
+  assert.ok(roleLockCount >= 6, `Expected assertHubMemberRoleLocked on all 6 writes, got ${roleLockCount}`);
+  assert.match(repoSrc, /createAnnouncementComment[\s\S]*?if \(parentId\)[\s\S]*?tx\.announcementComment\.findFirst/);
+  assert.match(repoSrc, /orderBy:\s*\[\{\s*createdAt:\s*"desc"\s*\},\s*\{\s*id:\s*"desc"\s*\}\]/);
+  assert.match(repoSrc, /orderBy:\s*\[\{\s*createdAt:\s*"asc" as const\s*\},\s*\{\s*id:\s*"asc" as const\s*\}\]/);
   assert.match(repoSrc, /MAX_REPLIES_PER_COMMENT/);
   assert.ok(repoSrc.includes(String(DEFAULT_ANNOUNCEMENTS_LIMIT)) || repoSrc.includes("DEFAULT_ANNOUNCEMENTS_LIMIT"));
   assert.match(repoSrc, /isActive:\s*true/);
   assert.equal(repoSrc.includes("as any"), false);
   assert.match(prismaSrc, /model HubAnnouncement[\s\S]*@@index\(\[hubId, createdAt\]\)/);
+  assert.match(prismaSrc, /model AnnouncementComment[\s\S]*@@index\(\[parentId, createdAt\]\)/);
 });

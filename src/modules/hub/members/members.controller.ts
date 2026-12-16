@@ -9,7 +9,7 @@ export const getHubMembers = catchAsync(async (req: Request, res: Response) => {
     req.params.id as string,
   );
 
-  res.setHeader("Cache-Control", "private, no-cache");
+  res.setHeader("Cache-Control", "private, no-store");
   res.status(200).json({
     success: true,
     data: members,

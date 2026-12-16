@@ -27,6 +27,7 @@ export const getAnnouncements = catchAsync(
       req.params.id as string,
       { page, limit },
     );
+    res.setHeader("Cache-Control", "private, no-store");
     res.status(200).json({
       success: true,
       data: result.announcements,

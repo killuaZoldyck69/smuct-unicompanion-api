@@ -27,13 +27,6 @@ export const restrictUserSchema = z.object({
   }),
 });
 
-export const updateGoogleDriveStatusSchema = z.object({
-  body: z.object({
-    isConnected: z.boolean(),
-    email: z.string().email("Invalid Google Drive email").optional().nullable(),
-  }),
-});
-
 export type RestrictUserPayload = z.infer<typeof restrictUserSchema>["body"];
 
 export type UpdateRolePayload = z.infer<typeof updateRoleSchema>["body"];

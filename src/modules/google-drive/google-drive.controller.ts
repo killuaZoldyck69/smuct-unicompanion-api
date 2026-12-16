@@ -31,7 +31,6 @@ export const getDriveStatus = catchAsync(
     const data = await driveService.getDriveConnectionStatusService(
       req.user.id,
     );
-    res.setHeader("Cache-Control", "no-store");
     res.status(200).json({
       success: true,
       message: "Google Drive status retrieved.",
@@ -46,7 +45,6 @@ export const createDriveAuthUrl = catchAsync(
       req.user.id,
       req.body.returnUrl,
     );
-    res.setHeader("Cache-Control", "no-store");
     res.status(200).json({
       success: true,
       message: "Google Drive authorization URL generated.",
@@ -67,7 +65,6 @@ export const handleDriveCallback = catchAsync(
           : undefined,
     });
 
-    res.setHeader("Cache-Control", "no-store");
     res.setHeader("Referrer-Policy", "no-referrer");
     if (result.redirectUrl) {
       res.redirect(302, result.redirectUrl);
@@ -92,7 +89,6 @@ export const mintDriveAccessToken = catchAsync(
     const data = await driveService.mintFreshDriveAccessTokenService(
       req.user.id,
     );
-    res.setHeader("Cache-Control", "no-store");
     res.status(200).json({
       success: true,
       message: data.connected
@@ -106,7 +102,6 @@ export const mintDriveAccessToken = catchAsync(
 export const disconnectDrive = catchAsync(
   async (req: Request, res: Response) => {
     const data = await driveService.disconnectDriveService(req.user.id);
-    res.setHeader("Cache-Control", "no-store");
     res.status(200).json({
       success: true,
       message: "Google Drive disconnected.",

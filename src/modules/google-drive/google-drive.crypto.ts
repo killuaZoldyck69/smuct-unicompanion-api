@@ -257,3 +257,83 @@ export function appendHashParams(
   const encoded = hashParams.toString();
   return encoded ? `${urlWithoutHash}#${encoded}` : urlWithoutHash;
 }
+
+export interface ParsedGoogleIdTokenClaims {
+  email?: string;
+  name?: string;
+  picture?: string;
+}
+
+/**
+ * Extracts validated identity claims from Google's direct HTTPS token-endpoint `id_token`.
+ */
+export function parseGoogleIdTokenClaims(
+  idToken: string | undefined,
+  expectedClientId: string,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): ParsedGoogleIdTokenClaims {
+  const trimmedToken = idToken?.trim();
+  const trimmedClientId = expectedClientId.trim();
+  if (!trimmedToken || !trimmedClientId) {
+    return {};
+  }
+
+  const segments = trimmedToken.split(".");
+  if (segments.length !== 3 || segments.some((s) => !s)) {
+    return {};
+  }
+
+  try {
+    const payload = JSON.parse(
+      Buffer.from(segments[1], "base64url").toString("utf8"),
+    ) as {
+      iss?: unknown;
+      aud?: unknown;
+      exp?: unknown;
+      email?: unknown;
+      email_verified?: unknown;
+      name?: unknown;
+      picture?: unknown;
+    };
+
+    if (
+      payload.iss !== "https://accounts.google.com" &&
+      payload.iss !== "accounts.google.com"
+    ) {
+      return {};
+    }
+    if (payload.aud !== trimmedClientId) {
+      return {};
+    }
+    if (
+      typeof payload.exp !== "number" ||
+      !Number.isFinite(payload.exp) ||
+      payload.exp <= nowSec - 60
+    ) {
+      return {};
+    }
+
+    const email =
+      typeof payload.email === "string" &&
+      payload.email.trim() &&
+      payload.email_verified !== false
+        ? payload.email.trim()
+        : undefined;
+    const name =
+      typeof payload.name === "string" && payload.name.trim()
+        ? payload.name.trim()
+        : undefined;
+    const picture =
+      typeof payload.picture === "string" && payload.picture.trim()
+        ? payload.picture.trim()
+        : undefined;
+
+    return {
+      ...(email ? { email } : {}),
+      ...(name ? { name } : {}),
+      ...(picture ? { picture } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
