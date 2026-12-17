@@ -1,13 +1,12 @@
 import { appCache } from "../../../lib/cache";
 import { AppError } from "../../../utils/AppError";
+import * as hubRepo from "../hub.repository";
 import {
-  assertActiveHub,
   dispatchHubNotification,
   invalidateHubCaches,
   verifyHubRole,
 } from "../hub.service";
 import * as resourcesRepository from "./resources.repository";
-import { canRoleDeleteResource } from "./resources.domain";
 import { CreateResourcePayload } from "./resources.schema";
 import {
   assertNoNewCloudinaryAttachments,
@@ -29,7 +28,6 @@ export const createResourceService = async (
   ]);
   const archivedMessage =
     "Archived Course Hubs are read-only and cannot receive new materials.";
-  await assertActiveHub(hubId, archivedMessage);
 
   // Official materials can only be uploaded by active Teacher or CR
   if (!data.isStudentNote && !["TEACHER", "CR"].includes(member.role)) {
@@ -74,12 +72,26 @@ export const getResourcesService = async (
   hubId: string,
   filters?: { isStudentNote?: boolean; category?: string },
 ) => {
-  await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT", "ADMIN"]);
+  const access = await verifyHubRole(userId, hubId, [
+    "TEACHER",
+    "CR",
+    "STUDENT",
+    "ADMIN",
+  ]);
+  if (access.role === "ADMIN") {
+    const existingHub = await hubRepo.findHubStatusById(hubId);
+    if (!existingHub) {
+      throw new AppError("Course Hub not found.", 404);
+    }
+  }
+
+  if (filters?.category && filters.category !== "ALL") {
+    return resourcesRepository.findResourcesByHubId(hubId, filters);
+  }
+
   const studentNoteKey =
     filters?.isStudentNote === undefined ? "all" : String(filters.isStudentNote);
-  const categoryKey =
-    filters?.category && filters.category !== "ALL" ? filters.category : "ALL";
-  const cacheKey = `hub:${hubId}:resources:sn=${studentNoteKey}:cat=${categoryKey}`;
+  const cacheKey = `hub:${hubId}:resources:sn=${studentNoteKey}:cat=ALL`;
 
   return appCache.getOrSet(
     cacheKey,
@@ -93,32 +105,12 @@ export const deleteResourceService = async (
   hubId: string,
   resourceId: string,
 ) => {
-  const member = await verifyHubRole(userId, hubId, [
-    "TEACHER",
-    "CR",
-    "STUDENT",
-  ]);
+  await verifyHubRole(userId, hubId, ["TEACHER", "CR", "STUDENT"]);
   const archivedMessage =
     "Archived Course Hubs are read-only and materials cannot be deleted.";
-  await assertActiveHub(hubId, archivedMessage);
-
-  const resource = await resourcesRepository.findResourceById(resourceId);
-  if (!resource || resource.hubId !== hubId) {
-    throw new AppError("Resource not found", 404);
-  }
-
-  if (
-    !canRoleDeleteResource({
-      role: member.role,
-      userId,
-      uploaderId: resource.uploaderId,
-      isStudentNote: resource.isStudentNote,
-    })
-  ) {
-    throw new AppError("You do not have permission to delete this resource", 403);
-  }
 
   const deleted = await resourcesRepository.deleteResourceById(
+    userId,
     hubId,
     resourceId,
     archivedMessage,

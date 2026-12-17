@@ -173,21 +173,43 @@ test("review routes, controller, service, and repository uphold IDOR, PII, rate-
   // Controller passes req.user.id non-optionally to getReviews
   assert.equal(controllerSrc.includes("req.user?.id"), false);
 
-  // Service enforces membership on getReviews + active hub lock + cache invalidation across all 4 writes
+  // Service enforces membership on getReviews, verifyHubRole before all 4 atomic writes, and cache invalidation
   assert.ok(serviceSrc.includes('verifyHubRole(userId, hubId, [\n    "TEACHER",\n    "CR",\n    "STUDENT",\n    "ADMIN",\n  ])'));
-  const activeHubCalls = serviceSrc.match(/await assertActiveHub\(/g) || [];
-  assert.equal(activeHubCalls.length, 4);
+  for (const fnName of [
+    "updateReviewSettings",
+    "submitReview",
+    "editReview",
+    "deleteReview",
+  ]) {
+    const fnStart = serviceSrc.indexOf(`export const ${fnName} =`);
+    assert.notEqual(fnStart, -1, `Expected ${fnName} in reviews.service.ts`);
+    const nextExport = serviceSrc.indexOf("export const ", fnStart + 20);
+    const body =
+      nextExport === -1
+        ? serviceSrc.slice(fnStart)
+        : serviceSrc.slice(fnStart, nextExport);
+    const verifyIdx = body.indexOf("verifyHubRole(");
+    const repoIdx = body.indexOf("reviewsRepository.");
+    assert.ok(
+      verifyIdx !== -1 && repoIdx !== -1 && verifyIdx < repoIdx,
+      `${fnName} must call verifyHubRole before reviewsRepository write`,
+    );
+  }
   const cacheCalls = serviceSrc.match(/invalidateHubCaches\(hubId\)/g) || [];
   assert.equal(cacheCalls.length, 4);
-  // Option A closed window lock on submit & edit (not delete)
-  const closedChecks = serviceSrc.match(/if \(!hub\.isReviewOpen\)/g) || [];
-  assert.equal(closedChecks.length, 2);
   assert.equal(serviceSrc.includes("error: any"), false);
 
-  // Repository omits student PII join, caps list at MAX_HUB_REVIEWS_LIST, and removes return await
+  // All 4 atomic repository write txs enforce in-tx HubMember role/active lock & Option A closed window on create/edit only
+  const lockedRoleCalls = repoSrc.match(/await assertHubMemberRoleLocked\(/g) || [];
+  assert.equal(lockedRoleCalls.length, 4);
+  const closedChecks = repoSrc.match(/if \(!lockedHub\.isReviewOpen\)/g) || [];
+  assert.equal(closedChecks.length, 2);
+
+  // Repository omits student PII join, caps list at MAX_HUB_REVIEWS_LIST, uses deterministic orderBy, and removes return await
   assert.equal(repoSrc.includes("studentProfile"), false);
   assert.equal(repoSrc.includes("email:"), false);
   assert.ok(repoSrc.includes(`take: MAX_HUB_REVIEWS_LIST`));
+  assert.ok(repoSrc.includes('orderBy: [{ createdAt: "desc" }, { id: "desc" }]'));
   assert.ok(MAX_HUB_REVIEWS_LIST === 500);
   assert.equal(repoSrc.includes("return await"), false);
 
@@ -195,7 +217,7 @@ test("review routes, controller, service, and repository uphold IDOR, PII, rate-
   assert.equal(schemaSrc.includes("z.any()"), false);
 });
 
-test("Batch 6 reviews hardening: transactional locks, empty-PATCH rejection, UTC day timestamps, cache, and headers", () => {
+test("Sub-cycle 7 reviews hardening: transactional locks, empty-PATCH rejection, UTC day timestamps, cache, and no-store header", () => {
   // Public anonymous review createdAt is coarsened to UTC start-of-day
   const anon = toAnonymousReviewPublicItem({
     id: "rev-utc",
@@ -221,7 +243,7 @@ test("Batch 6 reviews hardening: transactional locks, empty-PATCH rejection, UTC
   const repoSrc = fs.readFileSync(path.join(baseDir, "reviews.repository.ts"), "utf8");
   const schemaSrc = fs.readFileSync(path.join(baseDir, "reviews.schema.ts"), "utf8");
 
-  assert.ok(controllerSrc.includes('res.setHeader("Cache-Control", "private, no-cache")'));
+  assert.ok(controllerSrc.includes('res.setHeader("Cache-Control", "private, no-store")'));
   assert.ok(serviceSrc.includes("appCache.getOrSet("));
   assert.ok(serviceSrc.includes("updateHubReviewSettingsAtomic("));
   assert.ok(serviceSrc.includes("createCourseReviewAtomic("));
@@ -229,6 +251,7 @@ test("Batch 6 reviews hardening: transactional locks, empty-PATCH rejection, UTC
   assert.ok(serviceSrc.includes("deleteCourseReviewAtomic("));
   assert.ok(repoSrc.includes("lockActiveHubForReview("));
   assert.ok(repoSrc.includes("FOR UPDATE"));
+  assert.ok(repoSrc.includes("FOR SHARE"));
   assert.ok(repoSrc.includes("tx.courseReview.deleteMany("));
   assert.equal(schemaSrc.includes("FORBIDDEN_KEYS"), false);
   assert.ok(schemaSrc.includes("FORBIDDEN_RECORD_KEYS"));

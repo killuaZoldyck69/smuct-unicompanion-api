@@ -15,6 +15,7 @@ export const MAX_RESOURCE_LINK_TITLE_LENGTH = 200;
 export const MAX_RESOURCE_ATTACHMENTS = 10;
 export const MAX_RESOURCE_LINKS = 10;
 export const MAX_HUB_RESOURCES_LIST = 200;
+export const MAX_RESOURCE_FILE_SIZE_BYTES = 2_147_483_647;
 
 export const isSafeResourceHttpUrl = isSafeHubHttpUrl;
 

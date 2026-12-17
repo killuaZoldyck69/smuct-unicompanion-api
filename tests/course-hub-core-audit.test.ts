@@ -502,7 +502,7 @@ test("Sub-cycle 2 backend hardening: empty PATCH / isReviewOpen removal / page<=
     path.resolve(process.cwd(), "src/modules/hub/hub.controller.ts"),
     "utf8",
   );
-  assert.match(hubCtrlSrc, /private, no-cache/);
+  assert.equal(hubCtrlSrc.includes("no-cache"), false);
   assert.match(hubCtrlSrc, /private, no-store/);
 
   const adminRoutesSrc = fs.readFileSync(

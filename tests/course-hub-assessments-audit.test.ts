@@ -337,7 +337,7 @@ test("assessment Zod schemas enforce UUIDs, safe URLs, and approved bounds", () 
   );
 });
 
-test("assessment routes, controller, service, and repository preserve Sub-cycle 5 hardening contracts", () => {
+test("assessment routes, controller, service, and repository enforce Sub-cycle 6 hardening contracts", () => {
   const baseDir = path.resolve(
     import.meta.dirname,
     "../src/modules/hub/assessments",
@@ -371,29 +371,34 @@ test("assessment routes, controller, service, and repository preserve Sub-cycle 
   assert.ok(routesSrc.includes("validateRequest(hubAssessmentListSchema)"));
   assert.ok(routesSrc.includes("validateRequest(assessmentParamSchema)"));
 
-  // Controller passes req.params.id to all service methods
+  // Controller passes req.params.id to all service methods and sets Cache-Control: private, no-store on all 3 GET handlers
   const hubIdArgMatches = controllerSrc.match(/req\.params\.id as string/g) || [];
   assert.equal(hubIdArgMatches.length, 10);
+  const noStoreHeaders =
+    controllerSrc.match(/res\.setHeader\("Cache-Control", "private, no-store"\)/g) ||
+    [];
+  assert.equal(noStoreHeaders.length, 3);
 
-  // Service enforces archived hub lock across all 7 mutations, hubId ownership check, Option A, IDOR check, and cache invalidation
-  const activeHubCalls = serviceSrc.match(/await assertActiveHub\(/g) || [];
-  assert.equal(activeHubCalls.length, 7);
+  // Service invalidates hub caches across all 7 mutations and checks hubExists for ADMIN on getAssessments
   const cacheInvalidations = serviceSrc.match(/invalidateHubCaches\(hubId\)/g) || [];
-  assert.equal(cacheInvalidations.length, 8);
-  const activeStudentChecks = serviceSrc.match(/findActiveHubStudentIds\(/g) || [];
-  assert.equal(activeStudentChecks.length, 2);
-  assert.ok(serviceSrc.includes("canRoleManageAssessment("));
-  assert.ok(serviceSrc.includes("resolveStudentSubmissionOutcome("));
-  assert.ok(serviceSrc.includes("findMaxGradedMarksForAssessment("));
+  assert.equal(cacheInvalidations.length, 7);
+  assert.ok(serviceSrc.includes("assessmentsRepository.hubExists(hubId)"));
 
-  // Repository uses bounded take queries and MAX_ASSESSMENT_LINKS / MAX_HUB_ASSESSMENTS_LIST invariants
-  assert.ok(repoSrc.includes(`take: MAX_HUB_ASSESSMENTS_LIST`));
-  assert.ok(repoSrc.includes(`take: MAX_ASSESSMENT_SUBMISSIONS_LIST`));
+  // Repository uses bounded take queries, Option A inside tx, in-tx role lock across all 7 write txs, chunked bulk grades, and deterministic ordering
+  assert.ok(repoSrc.includes("take: MAX_HUB_ASSESSMENTS_LIST"));
+  assert.ok(repoSrc.includes("take: MAX_ASSESSMENT_SUBMISSIONS_LIST"));
+  assert.ok(repoSrc.includes("canRoleManageAssessment("));
+  assert.ok(repoSrc.includes("resolveStudentSubmissionOutcome("));
+  assert.ok(repoSrc.includes("BULK_GRADE_UPSERT_CHUNK_SIZE"));
+  assert.ok(repoSrc.includes("timeout: 15000"));
+  assert.ok(repoSrc.includes("studentId: { in: uniqueStudentIds }"));
+  assert.ok(repoSrc.includes('orderBy: [{ deadline: "asc" }, { id: "asc" }]'));
+  assert.ok(repoSrc.includes('orderBy: [{ createdAt: "desc" }, { id: "desc" }]'));
   assert.ok(MAX_ASSESSMENT_LINKS === 10 && MAX_SUBMISSION_LINKS === 10);
   assert.ok(MAX_HUB_ASSESSMENTS_LIST === 200 && MAX_ASSESSMENT_SUBMISSIONS_LIST === 500);
 });
 
-test("Batch 5 hardening: IDOR check ordering, FOR UPDATE OF a, h locking, hub-scoped delete, narrowed PII, and read caching", () => {
+test("Sub-cycle 6 hardening: IDOR ordering, in-tx role/hub locks across all 7 mutations, offline re-grade snapshot check, narrowed PII, and read caching", () => {
   const baseDir = path.resolve(
     import.meta.dirname,
     "../src/modules/hub/assessments",
@@ -417,16 +422,8 @@ test("Batch 5 hardening: IDOR check ordering, FOR UPDATE OF a, h locking, hub-sc
   assert.ok(serviceSrc.includes("appCache.getOrSet("));
   assert.ok(serviceSrc.includes("gradeNotifications.length > 0"));
 
-  // verifyHubRole runs BEFORE findAssessmentMetaById in all 7 assessment-meta-lookup methods
-  for (const fnName of [
-    "getAssessmentById",
-    "getAssessmentSubmissions",
-    "submitAssessment",
-    "unsubmitAssessment",
-    "bulkGrade",
-    "updateAssessment",
-    "deleteAssessment",
-  ]) {
+  // verifyHubRole runs BEFORE findAssessmentMetaById or repository writes across read & write methods
+  for (const fnName of ["getAssessmentById", "getAssessmentSubmissions"]) {
     const fnStart = serviceSrc.indexOf(`export const ${fnName} =`);
     assert.notEqual(fnStart, -1, `Expected ${fnName} in assessments.service.ts`);
     const nextExport = serviceSrc.indexOf("export const ", fnStart + 20);
@@ -442,6 +439,38 @@ test("Batch 5 hardening: IDOR check ordering, FOR UPDATE OF a, h locking, hub-sc
     );
   }
 
+  for (const fnName of [
+    "createAssessment",
+    "submitAssessment",
+    "unsubmitAssessment",
+    "gradeSubmission",
+    "bulkGrade",
+    "updateAssessment",
+    "deleteAssessment",
+  ]) {
+    const fnStart = serviceSrc.indexOf(`export const ${fnName} =`);
+    assert.notEqual(fnStart, -1, `Expected ${fnName} in assessments.service.ts`);
+    const nextExport = serviceSrc.indexOf("export const ", fnStart + 20);
+    const body =
+      nextExport === -1
+        ? serviceSrc.slice(fnStart)
+        : serviceSrc.slice(fnStart, nextExport);
+    const verifyIdx = body.indexOf("verifyHubRole(");
+    const repoIdx = body.indexOf("assessmentsRepository.");
+    assert.ok(
+      verifyIdx !== -1 && repoIdx !== -1 && verifyIdx < repoIdx,
+      `${fnName} must call verifyHubRole before assessmentsRepository write`,
+    );
+  }
+
+  // All 7 atomic repository write transactions verify active hub membership/role inside the transaction lock
+  const lockedRoleCalls = repoSrc.match(/await assertHubMemberRoleLocked\(/g) || [];
+  assert.equal(lockedRoleCalls.length, 7);
+
+  // Offline re-grade branch inspects existingSub before claiming gradeChanged/isNewGrade
+  assert.ok(repoSrc.includes("const existingSub = await tx.submission.findUnique({"));
+  assert.ok(repoSrc.includes("const isNewGrade = !existingSub || existingSub.marks === null;"));
+
   // Repository narrows studentProfile PII projection, locks both Assessment and CourseHub rows, and scopes deletes by hubId inside tx
   assert.equal(repoSrc.includes("studentProfile: true"), false);
   assert.ok(repoSrc.includes("studentProfile: { select: { studentId: true } }"));
@@ -449,4 +478,61 @@ test("Batch 5 hardening: IDOR check ordering, FOR UPDATE OF a, h locking, hub-sc
   assert.ok(repoSrc.includes("assertActiveHubLocked(tx, hubId, archivedMessage)"));
   assert.ok(repoSrc.includes("tx.assessment.deleteMany({"));
   assert.ok(repoSrc.includes("where: { id: assessmentId, hubId }"));
+});
+
+test("updateAssessmentSchema rejects empty PATCH body and attachment size enforces integer/max bound", () => {
+  assert.equal(
+    updateAssessmentSchema.safeParse({
+      params: { id: HUB_ID, assessmentId: ASSESSMENT_ID },
+      body: {},
+    }).success,
+    false,
+  );
+  assert.equal(
+    updateAssessmentSchema.safeParse({
+      params: { id: HUB_ID, assessmentId: ASSESSMENT_ID },
+      body: { title: "Updated Quiz 1" },
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    createAssessmentSchema.safeParse({
+      params: { id: HUB_ID },
+      body: {
+        title: "Bad Float Size",
+        type: "ASSIGNMENT",
+        deadline: "2026-12-30T10:00:00.000Z",
+        totalMarks: 20,
+        attachments: [
+          {
+            url: "https://drive.google.com/file/d/abc/view",
+            name: "doc.pdf",
+            size: 12.5,
+          },
+        ],
+      },
+    }).success,
+    false,
+  );
+
+  assert.equal(
+    createAssessmentSchema.safeParse({
+      params: { id: HUB_ID },
+      body: {
+        title: "Overflow Size",
+        type: "ASSIGNMENT",
+        deadline: "2026-12-30T10:00:00.000Z",
+        totalMarks: 20,
+        attachments: [
+          {
+            url: "https://drive.google.com/file/d/abc/view",
+            name: "doc.pdf",
+            size: 3_000_000_000,
+          },
+        ],
+      },
+    }).success,
+    false,
+  );
 });

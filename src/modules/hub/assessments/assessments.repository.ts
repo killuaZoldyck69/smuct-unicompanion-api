@@ -4,8 +4,10 @@ import { prisma } from "../../../lib/prisma";
 import { AppError } from "../../../utils/AppError";
 import { assertNoNewCloudinaryAttachments } from "../hub-attachments";
 import {
+  BULK_GRADE_UPSERT_CHUNK_SIZE,
   MAX_ASSESSMENT_SUBMISSIONS_LIST,
   MAX_HUB_ASSESSMENTS_LIST,
+  canRoleManageAssessment,
   isSubmissionGraded,
   resolveStudentSubmissionOutcome,
   validateAssessmentDateWindow,
@@ -56,6 +58,38 @@ async function assertActiveHubLocked(
   }
 }
 
+async function assertHubMemberRoleLocked(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  hubId: string,
+  allowedRoles: ReadonlyArray<"TEACHER" | "CR" | "STUDENT">,
+): Promise<{ role: string }> {
+  const [member] = await tx.$queryRaw<
+    Array<{ role: string; isActive: boolean }>
+  >`
+    SELECT role::text AS role, "isActive"
+    FROM "HubMember"
+    WHERE "hubId" = ${hubId} AND "userId" = ${userId}
+    FOR SHARE
+  `;
+
+  if (!member || !member.isActive) {
+    throw new AppError("You are not a member of this Course Hub.", 403);
+  }
+  if (!allowedRoles.includes(member.role as "TEACHER" | "CR" | "STUDENT")) {
+    throw new AppError("Insufficient permissions for this action.", 403);
+  }
+  return member;
+}
+
+export const hubExists = async (hubId: string): Promise<boolean> => {
+  const hub = await prisma.courseHub.findUnique({
+    where: { id: hubId },
+    select: { id: true },
+  });
+  return Boolean(hub);
+};
+
 export const createAssessment = (
   userId: string,
   hubId: string,
@@ -64,6 +98,7 @@ export const createAssessment = (
 ) =>
   prisma.$transaction(async (tx) => {
     await assertActiveHubLocked(tx, hubId, archivedMessage);
+    await assertHubMemberRoleLocked(tx, userId, hubId, ["TEACHER", "CR"]);
 
     return tx.assessment.create({
       data: {
@@ -113,7 +148,7 @@ export const findAssessmentsByHubId = async (
   if (studentIdForFilter) {
     const items = await prisma.assessment.findMany({
       where,
-      orderBy: { deadline: "asc" },
+      orderBy: [{ deadline: "asc" }, { id: "asc" }],
       take: MAX_HUB_ASSESSMENTS_LIST,
       include: {
         creator: { select: { id: true, name: true, image: true, role: true } },
@@ -155,7 +190,7 @@ export const findAssessmentsByHubId = async (
   // Teacher/Admin list view: omit full submission rows to prevent N*500 hydration/OOM; aggregate graded counts via groupBy.
   const items = await prisma.assessment.findMany({
     where,
-    orderBy: { deadline: "asc" },
+    orderBy: [{ deadline: "asc" }, { id: "asc" }],
     take: MAX_HUB_ASSESSMENTS_LIST,
     include: {
       creator: { select: { id: true, name: true, image: true, role: true } },
@@ -230,10 +265,12 @@ export const findAssessmentById = (
       submissions: studentIdForFilter
         ? {
             where: { studentId: studentIdForFilter },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
             include: submissionInclude,
           }
         : {
             where: { status: { not: "UNSUBMITTED" } },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
             include: submissionInclude,
             take: MAX_ASSESSMENT_SUBMISSIONS_LIST,
           },
@@ -286,7 +323,7 @@ export const findAssessmentSubmissions = (assessmentId: string) =>
   prisma.submission.findMany({
     where: { assessmentId, status: { not: "UNSUBMITTED" } },
     include: submissionInclude,
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: MAX_ASSESSMENT_SUBMISSIONS_LIST,
   });
 
@@ -373,6 +410,7 @@ export const submitAssessmentAtomic = (
       assessmentId,
       "Archived Course Hubs are read-only and do not accept submissions.",
     );
+    await assertHubMemberRoleLocked(tx, studentId, hubId, ["STUDENT", "CR"]);
 
     const previousSubmission = await tx.submission.findUnique({
       where: { assessmentId_studentId: { assessmentId, studentId } },
@@ -470,6 +508,7 @@ export const unsubmitAssessmentAtomic = (
       assessmentId,
       "Archived Course Hubs are read-only and submissions cannot be modified.",
     );
+    await assertHubMemberRoleLocked(tx, studentId, hubId, ["STUDENT", "CR"]);
 
     if (locked.status !== "PUBLISHED") {
       throw new AppError("This assessment is no longer open for changes.", 400);
@@ -663,6 +702,7 @@ export const gradeSubmissionAtomic = (
       "Archived Course Hubs are read-only and grades cannot be modified.",
       initialSub ? "Submission not found" : "Assessment not found",
     );
+    await assertHubMemberRoleLocked(tx, graderUserId, hubId, ["TEACHER"]);
 
     if (data.marks < 0) {
       throw new AppError("Marks cannot be negative", 400);
@@ -690,6 +730,25 @@ export const gradeSubmissionAtomic = (
           403,
         );
       }
+
+      const existingSub = await tx.submission.findUnique({
+        where: {
+          assessmentId_studentId: {
+            assessmentId: targetAssessmentId,
+            studentId: targetStudentId,
+          },
+        },
+        select: { id: true, marks: true, feedback: true },
+      });
+      const isNewGrade = !existingSub || existingSub.marks === null;
+      const feedbackAfterSave =
+        data.feedback === undefined
+          ? (existingSub?.feedback ?? null)
+          : data.feedback;
+      const gradeChanged =
+        !existingSub ||
+        existingSub.marks !== data.marks ||
+        (existingSub.feedback ?? null) !== (feedbackAfterSave ?? null);
 
       const gradedSubmission = await tx.submission.upsert({
         where: {
@@ -720,8 +779,8 @@ export const gradeSubmissionAtomic = (
 
       return {
         gradedSubmission,
-        gradeChanged: true,
-        isNewGrade: true,
+        gradeChanged,
+        isNewGrade,
         studentId: targetStudentId,
         assessmentId: locked.id,
         assessmentTitle: locked.title,
@@ -772,102 +831,121 @@ export const bulkUpsertGradesAtomic = (
   gradedById: string,
   grades: BulkGradePayload,
 ) =>
-  prisma.$transaction(async (tx) => {
-    const locked = await lockAssessmentWithHub(
-      tx,
-      hubId,
-      assessmentId,
-      "Archived Course Hubs are read-only and grades cannot be modified.",
-    );
-
-    const uniqueStudentIds = Array.from(
-      new Set(grades.map((grade) => grade.studentId)),
-    );
-    if (uniqueStudentIds.length !== grades.length) {
-      throw new AppError(
-        "A student can only appear once in a bulk grade request",
-        400,
-      );
-    }
-
-    const activeMembers = await tx.hubMember.findMany({
-      where: {
+  prisma.$transaction(
+    async (tx) => {
+      const locked = await lockAssessmentWithHub(
+        tx,
         hubId,
-        userId: { in: uniqueStudentIds },
-        isActive: true,
-        role: { in: ["STUDENT", "CR"] },
-      },
-      select: { userId: true },
-    });
-    const activeSet = new Set(activeMembers.map((m) => m.userId));
-    const invalidStudentId = grades.find(
-      (grade) => !activeSet.has(grade.studentId),
-    )?.studentId;
-    if (invalidStudentId) {
-      throw new AppError(
-        `Student ${invalidStudentId} is not an active student in this course hub`,
-        403,
+        assessmentId,
+        "Archived Course Hubs are read-only and grades cannot be modified.",
       );
-    }
+      await assertHubMemberRoleLocked(tx, gradedById, hubId, ["TEACHER"]);
 
-    for (const grade of grades) {
-      if (grade.marks < 0) {
+      const uniqueStudentIds = Array.from(
+        new Set(grades.map((grade) => grade.studentId)),
+      );
+      if (uniqueStudentIds.length !== grades.length) {
         throw new AppError(
-          `Marks for student ${grade.studentId} cannot be negative`,
+          "A student can only appear once in a bulk grade request",
           400,
         );
       }
-      if (grade.marks > locked.totalMarks) {
+
+      const activeMembers = await tx.hubMember.findMany({
+        where: {
+          hubId,
+          userId: { in: uniqueStudentIds },
+          isActive: true,
+          role: { in: ["STUDENT", "CR"] },
+        },
+        select: { userId: true },
+      });
+      const activeSet = new Set(activeMembers.map((m) => m.userId));
+      const invalidStudentId = grades.find(
+        (grade) => !activeSet.has(grade.studentId),
+      )?.studentId;
+      if (invalidStudentId) {
         throw new AppError(
-          `Marks for student ${grade.studentId} (${grade.marks}) exceed maximum marks (${locked.totalMarks})`,
-          400,
+          `Student ${invalidStudentId} is not an active student in this course hub`,
+          403,
         );
       }
-    }
 
-    const previousSnapshots = await tx.submission.findMany({
-      where: { assessmentId },
-      select: {
-        id: true,
-        studentId: true,
-        marks: true,
-        feedback: true,
-      },
-    });
+      for (const grade of grades) {
+        if (grade.marks < 0) {
+          throw new AppError(
+            `Marks for student ${grade.studentId} cannot be negative`,
+            400,
+          );
+        }
+        if (grade.marks > locked.totalMarks) {
+          throw new AppError(
+            `Marks for student ${grade.studentId} (${grade.marks}) exceed maximum marks (${locked.totalMarks})`,
+            400,
+          );
+        }
+      }
 
-    const savedGrades = await Promise.all(
-      grades.map((grade) =>
-        tx.submission.upsert({
-          where: {
-            assessmentId_studentId: { assessmentId, studentId: grade.studentId },
-          },
-          update: {
-            marks: grade.marks,
-            feedback: grade.feedback,
-            gradedById,
-            status: "GRADED",
-          },
-          create: {
-            assessmentId,
-            studentId: grade.studentId,
-            marks: grade.marks,
-            feedback: grade.feedback,
-            gradedById,
-            status: "GRADED",
-          },
-        }),
-      ),
-    );
+      const previousSnapshots = await tx.submission.findMany({
+        where: { assessmentId, studentId: { in: uniqueStudentIds } },
+        select: {
+          id: true,
+          studentId: true,
+          marks: true,
+          feedback: true,
+        },
+      });
 
-    return {
-      assessmentTitle: locked.title,
-      assessmentId: locked.id,
-      previousSnapshots,
-      savedGrades,
-    };
-  });
+      const savedGrades: Array<
+        Awaited<ReturnType<typeof tx.submission.upsert>>
+      > = [];
+      for (
+        let i = 0;
+        i < grades.length;
+        i += BULK_GRADE_UPSERT_CHUNK_SIZE
+      ) {
+        const chunk = grades.slice(i, i + BULK_GRADE_UPSERT_CHUNK_SIZE);
+        const chunkResults = await Promise.all(
+          chunk.map((grade) =>
+            tx.submission.upsert({
+              where: {
+                assessmentId_studentId: {
+                  assessmentId,
+                  studentId: grade.studentId,
+                },
+              },
+              update: {
+                marks: grade.marks,
+                feedback: grade.feedback,
+                gradedById,
+                status: "GRADED",
+              },
+              create: {
+                assessmentId,
+                studentId: grade.studentId,
+                marks: grade.marks,
+                feedback: grade.feedback,
+                gradedById,
+                status: "GRADED",
+              },
+            }),
+          ),
+        );
+        savedGrades.push(...chunkResults);
+      }
+
+      return {
+        assessmentTitle: locked.title,
+        assessmentId: locked.id,
+        previousSnapshots,
+        savedGrades,
+      };
+    },
+    { timeout: 15000 },
+  );
 
 export const updateAssessmentAtomic = (
+  actorUserId: string,
   hubId: string,
   assessmentId: string,
   data: UpdateAssessmentPayload,
@@ -879,6 +957,22 @@ export const updateAssessmentAtomic = (
       assessmentId,
       "Archived Course Hubs are read-only and coursework cannot be edited.",
     );
+    const member = await assertHubMemberRoleLocked(tx, actorUserId, hubId, [
+      "TEACHER",
+      "CR",
+    ]);
+    if (
+      !canRoleManageAssessment({
+        role: member.role,
+        userId: actorUserId,
+        creatorId: locked.creatorId,
+      })
+    ) {
+      throw new AppError(
+        "You do not have permission to edit another member's coursework.",
+        403,
+      );
+    }
 
     const effectiveStart =
       data.startDate !== undefined ? data.startDate : locked.startDate;
@@ -943,18 +1037,33 @@ export const updateAssessmentAtomic = (
   });
 
 export const deleteAssessment = (
+  actorUserId: string,
   hubId: string,
   assessmentId: string,
   archivedMessage: string = "Archived Course Hubs are read-only and coursework cannot be deleted.",
 ) =>
   prisma.$transaction(async (tx) => {
-    await assertActiveHubLocked(tx, hubId, archivedMessage);
-
-    const existing = await tx.assessment.findFirst({
-      where: { id: assessmentId, hubId },
-    });
-    if (!existing) {
-      throw new AppError("Assessment not found", 404);
+    const locked = await lockAssessmentWithHub(
+      tx,
+      hubId,
+      assessmentId,
+      archivedMessage,
+    );
+    const member = await assertHubMemberRoleLocked(tx, actorUserId, hubId, [
+      "TEACHER",
+      "CR",
+    ]);
+    if (
+      !canRoleManageAssessment({
+        role: member.role,
+        userId: actorUserId,
+        creatorId: locked.creatorId,
+      })
+    ) {
+      throw new AppError(
+        "You do not have permission to delete another member's coursework.",
+        403,
+      );
     }
 
     const deleted = await tx.assessment.deleteMany({
@@ -964,5 +1073,5 @@ export const deleteAssessment = (
       throw new AppError("Assessment not found", 404);
     }
 
-    return existing;
+    return locked;
   });

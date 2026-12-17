@@ -4,6 +4,7 @@ import {
   MAX_RESOURCE_ATTACHMENTS,
   MAX_RESOURCE_CATEGORY_LENGTH,
   MAX_RESOURCE_DESCRIPTION_LENGTH,
+  MAX_RESOURCE_FILE_SIZE_BYTES,
   MAX_RESOURCE_FILE_TYPE_LENGTH,
   MAX_RESOURCE_LINK_TITLE_LENGTH,
   MAX_RESOURCE_LINKS,
@@ -48,8 +49,9 @@ export const resourceAttachmentSchema = z.object({
   type: z.string().trim().max(100).nullish(),
   size: z
     .number()
+    .int("Attachment size must be a whole number")
     .nonnegative("Attachment size must be non-negative")
-    .max(2 * 1024 * 1024 * 1024, "Attachment size exceeds limit")
+    .max(MAX_RESOURCE_FILE_SIZE_BYTES, "Attachment size exceeds limit")
     .nullish(),
 });
 
@@ -96,8 +98,9 @@ export const createResourceSchema = z.object({
       .nullish(),
     fileSize: z
       .number()
+      .int("File size must be a whole number")
       .nonnegative("File size must be non-negative")
-      .max(2 * 1024 * 1024 * 1024, "File size exceeds limit")
+      .max(MAX_RESOURCE_FILE_SIZE_BYTES, "File size exceeds limit")
       .nullish(),
     isStudentNote: z.boolean().default(false),
     attachments: z

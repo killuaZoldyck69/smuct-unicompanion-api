@@ -26,6 +26,7 @@ export const getResources = catchAsync(async (req: Request, res: Response) => {
     req.params.id as string,
     { isStudentNote, category },
   );
+  res.setHeader("Cache-Control", "private, no-store");
   res.status(200).json({ success: true, data });
 });
 

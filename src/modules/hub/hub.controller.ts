@@ -13,7 +13,7 @@ export const createHub = catchAsync(async (req: Request, res: Response) => {
 export const getAvailableTeachers = catchAsync(
   async (req: Request, res: Response) => {
     const result = await hubService.getAvailableTeachersService(req.query);
-    res.setHeader("Cache-Control", "private, no-cache");
+    res.setHeader("Cache-Control", "private, no-store");
     res.status(200).json({
       success: true,
       data: result.teachers,
@@ -40,7 +40,7 @@ export const getMyHubs = catchAsync(async (req: Request, res: Response) => {
       ? (rawView as MyHubsView)
       : "default";
   const hubs = await hubService.getMyHubsService(req.user.id, view);
-  res.setHeader("Cache-Control", "private, no-cache");
+  res.setHeader("Cache-Control", "private, no-store");
   res.status(200).json({ success: true, data: hubs });
 });
 

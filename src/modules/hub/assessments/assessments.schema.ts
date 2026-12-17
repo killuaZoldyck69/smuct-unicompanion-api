@@ -12,6 +12,7 @@ import {
   MAX_ASSESSMENT_TITLE_LENGTH,
   MAX_ASSESSMENT_TOTAL_MARKS,
   MAX_ATTACHMENT_NAME_LENGTH,
+  MAX_ATTACHMENT_SIZE_BYTES,
   MAX_ATTACHMENT_TYPE_LENGTH,
   MAX_BULK_GRADE_ENTRIES,
   MAX_GRADE_FEEDBACK_LENGTH,
@@ -68,7 +69,7 @@ export const classworkAttachmentSchema = z.object({
     .optional()
     .default("Attachment"),
   type: z.string().trim().max(MAX_ATTACHMENT_TYPE_LENGTH).optional(),
-  size: z.number().finite().min(0).optional(),
+  size: z.number().int().min(0).max(MAX_ATTACHMENT_SIZE_BYTES).optional(),
 });
 
 export const classworkLinkSchema = z.object({
@@ -129,6 +130,9 @@ export const createAssessmentSchema = z.object({
         )
         .optional()
         .nullable(),
+    })
+    .refine((body) => Object.keys(body).length > 0, {
+      message: "At least one field must be provided to update coursework.",
     })
     .refine(
       (data) => validateAssessmentDateWindow(data.startDate, data.deadline),
@@ -195,6 +199,9 @@ export const updateAssessmentSchema = z.object({
         )
         .optional()
         .nullable(),
+    })
+    .refine((body) => Object.keys(body).length > 0, {
+      message: "At least one field must be provided to update coursework.",
     })
     .refine(
       (data) => validateAssessmentDateWindow(data.startDate, data.deadline),

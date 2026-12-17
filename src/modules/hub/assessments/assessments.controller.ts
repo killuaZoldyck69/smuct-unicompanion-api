@@ -26,6 +26,7 @@ export const getAssessments = catchAsync(
       req.params.id as string,
       filters,
     );
+    res.setHeader("Cache-Control", "private, no-store");
     res.status(200).json({ success: true, data });
   },
 );
@@ -37,6 +38,7 @@ export const getAssessmentById = catchAsync(
       req.params.id as string,
       req.params.assessmentId as string,
     );
+    res.setHeader("Cache-Control", "private, no-store");
     res.status(200).json({ success: true, data });
   },
 );
@@ -88,6 +90,7 @@ export const getAssessmentSubmissions = catchAsync(
       req.params.id as string,
       req.params.assessmentId as string,
     );
+    res.setHeader("Cache-Control", "private, no-store");
     res.status(200).json({ success: true, data });
   },
 );

@@ -3,7 +3,6 @@ import { appCache } from "../../../lib/cache";
 import { AppError } from "../../../utils/AppError";
 import { createHubNotifications } from "../../notification/notification.service";
 import {
-  assertActiveHub,
   dispatchHubNotification,
   invalidateHubCaches,
   verifyHubRole,
@@ -32,11 +31,11 @@ export const updateReviewSettings = async (
   await verifyHubRole(userId, hubId, ["TEACHER"]);
   const archivedMessage =
     "Archived Course Hubs are read-only and review settings cannot be changed.";
-  await assertActiveHub(hubId, archivedMessage);
 
   const cleanQuestions = sanitizeReviewQuestions(data.reviewQuestions);
   const { wasReviewOpen, updatedHub } =
     await reviewsRepository.updateHubReviewSettingsAtomic(
+      userId,
       hubId,
       {
         isReviewOpen: data.isReviewOpen,
@@ -76,27 +75,6 @@ export const submitReview = async (
   await verifyHubRole(userId, hubId, ["STUDENT", "CR"]);
   const archivedMessage =
     "Archived Course Hubs are read-only and cannot accept reviews.";
-  await assertActiveHub(hubId, archivedMessage);
-
-  const hub = await reviewsRepository.findHubById(hubId);
-  if (!hub) throw new AppError("Course hub not found", 404);
-  if (!hub.isReviewOpen) {
-    throw new AppError(
-      "Review submission is currently closed for this hub.",
-      403,
-    );
-  }
-
-  const existingReview = await reviewsRepository.findExistingReview(
-    hubId,
-    userId,
-  );
-  if (existingReview) {
-    throw new AppError(
-      "You have already submitted a review for this course.",
-      409,
-    );
-  }
 
   const comment = data.comment?.trim() || null;
   const answers = sanitizeReviewAnswers(data.answers);
@@ -136,27 +114,6 @@ export const editReview = async (
   await verifyHubRole(userId, hubId, ["STUDENT", "CR"]);
   const archivedMessage =
     "Archived Course Hubs are read-only and reviews cannot be edited.";
-  await assertActiveHub(hubId, archivedMessage);
-
-  const hub = await reviewsRepository.findHubById(hubId);
-  if (!hub) throw new AppError("Course hub not found", 404);
-  if (!hub.isReviewOpen) {
-    throw new AppError(
-      "Review editing is closed because evaluations are no longer open for this hub.",
-      403,
-    );
-  }
-
-  const existingReview = await reviewsRepository.findExistingReview(
-    hubId,
-    userId,
-  );
-  if (!existingReview) {
-    throw new AppError(
-      "Review not found or you have not submitted a review yet.",
-      404,
-    );
-  }
 
   const updated = await reviewsRepository.updateCourseReviewAtomic(
     hubId,
@@ -180,7 +137,6 @@ export const deleteReview = async (userId: string, hubId: string) => {
   await verifyHubRole(userId, hubId, ["STUDENT", "CR"]);
   const archivedMessage =
     "Archived Course Hubs are read-only and reviews cannot be deleted.";
-  await assertActiveHub(hubId, archivedMessage);
 
   await reviewsRepository.deleteCourseReviewAtomic(
     hubId,

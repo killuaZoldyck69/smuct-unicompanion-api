@@ -36,6 +36,30 @@ async function lockActiveHubForReview(
   return lockedHub;
 }
 
+async function assertHubMemberRoleLocked(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  hubId: string,
+  allowedRoles: ReadonlyArray<"TEACHER" | "CR" | "STUDENT">,
+): Promise<{ role: string }> {
+  const [member] = await tx.$queryRaw<
+    Array<{ role: string; isActive: boolean }>
+  >`
+    SELECT role::text AS role, "isActive"
+    FROM "HubMember"
+    WHERE "hubId" = ${hubId} AND "userId" = ${userId}
+    FOR SHARE
+  `;
+
+  if (!member || !member.isActive) {
+    throw new AppError("You are not a member of this Course Hub.", 403);
+  }
+  if (!allowedRoles.includes(member.role as "TEACHER" | "CR" | "STUDENT")) {
+    throw new AppError("Insufficient permissions for this action.", 403);
+  }
+  return member;
+}
+
 export const findHubById = (hubId: string) =>
   prisma.courseHub.findUnique({
     where: { id: hubId },
@@ -54,12 +78,14 @@ export const findExistingReview = (hubId: string, studentId: string) =>
   });
 
 export const updateHubReviewSettingsAtomic = (
+  userId: string,
   hubId: string,
   data: { isReviewOpen: boolean; reviewQuestions: string[] },
   archivedMessage: string,
 ) =>
   prisma.$transaction(async (tx) => {
     const lockedHub = await lockActiveHubForReview(tx, hubId, archivedMessage);
+    await assertHubMemberRoleLocked(tx, userId, hubId, ["TEACHER"]);
     const updatedHub = await tx.courseHub.update({
       where: { id: hubId },
       data: {
@@ -91,6 +117,7 @@ export const createCourseReviewAtomic = (
 ) =>
   prisma.$transaction(async (tx) => {
     const lockedHub = await lockActiveHubForReview(tx, hubId, archivedMessage);
+    await assertHubMemberRoleLocked(tx, studentId, hubId, ["STUDENT", "CR"]);
     if (!lockedHub.isReviewOpen) {
       throw new AppError(
         "Review submission is currently closed for this hub.",
@@ -137,6 +164,7 @@ export const updateCourseReviewAtomic = (
 ) =>
   prisma.$transaction(async (tx) => {
     const lockedHub = await lockActiveHubForReview(tx, hubId, archivedMessage);
+    await assertHubMemberRoleLocked(tx, studentId, hubId, ["STUDENT", "CR"]);
     if (!lockedHub.isReviewOpen) {
       throw new AppError(
         "Review editing is closed because evaluations are no longer open for this hub.",
@@ -181,6 +209,7 @@ export const deleteCourseReviewAtomic = (
 ) =>
   prisma.$transaction(async (tx) => {
     await lockActiveHubForReview(tx, hubId, archivedMessage);
+    await assertHubMemberRoleLocked(tx, studentId, hubId, ["STUDENT", "CR"]);
 
     const deleted = await tx.courseReview.deleteMany({
       where: { hubId, studentId },
@@ -202,6 +231,6 @@ export const findReviewsByHubId = (hubId: string) =>
       answers: true,
       createdAt: true,
     },
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: MAX_HUB_REVIEWS_LIST,
   });

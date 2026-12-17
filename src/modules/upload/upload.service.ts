@@ -1,10 +1,13 @@
 import { AppError } from "../../utils/AppError";
 import {
+  deleteMultipleImagesFromCloudinary,
   uploadBufferToCloudinary,
   uploadBase64ToCloudinary,
   UploadResult,
   PROJECT_ROOT_FOLDER,
 } from "../../lib/cloudinary";
+
+export const MAX_BATCH_UPLOAD_IMAGES = 4;
 
 export const ALLOWED_IMAGE_MIME_TYPES = new Set([
   "image/jpeg",
@@ -154,7 +157,14 @@ export async function uploadMultipleImagesService(
     );
   }
 
-  if (isMarketplace && totalCount > 4) {
+  if (totalCount > MAX_BATCH_UPLOAD_IMAGES) {
+    throw new AppError(
+      `A maximum of ${MAX_BATCH_UPLOAD_IMAGES} photos can be uploaded per request.`,
+      400,
+    );
+  }
+
+  if (isMarketplace && totalCount > MAX_BATCH_UPLOAD_IMAGES) {
     throw new AppError(
       "A maximum of 4 photos can be uploaded for marketplace listings.",
       400,
@@ -210,8 +220,6 @@ export async function uploadMultipleImagesService(
       .map((item) => item.publicId || item.secureUrl)
       .filter(Boolean);
     if (rollbackIds.length > 0) {
-      const { deleteMultipleImagesFromCloudinary } =
-        await import("../../lib/cloudinary");
       await deleteMultipleImagesFromCloudinary(rollbackIds).catch((err) =>
         console.warn("[Upload] Failed to roll back partial batch upload:", err),
       );
