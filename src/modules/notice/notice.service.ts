@@ -169,7 +169,16 @@ export const createNoticeService = async (
       dedupeKey: `notice:${newNotice.id}`,
     },
     creatorId ? [creatorId] : [],
-  );
+  ).catch((error: unknown) => {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "notice.broadcast_notification_failed",
+        noticeId: newNotice.id,
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      }),
+    );
+  });
 
   return newNotice;
 };

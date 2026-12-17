@@ -44,7 +44,19 @@ import {
   authActionLimiter,
   otpEmailLimiter,
   changePasswordLimiter,
+  rateLimit,
+  resolveClientIp,
 } from "./middleware/rateLimit.middleware";
+
+export const cronRemindersLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  keyGenerator: (req) => `cron-reminders:ip:${resolveClientIp(req)}`,
+  message: {
+    success: false,
+    message: "Too many reminder cron requests.",
+  },
+});
 
 function timingSafeSecretEqual(provided: string, expected: string): boolean {
   const providedHash = crypto.createHash("sha256").update(provided).digest();
@@ -57,6 +69,7 @@ export const createAcademicReminderCronHandler = (
   getSecret: () => string | undefined,
 ) => {
   return async (req: Request, res: Response): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store");
     const secret = getSecret();
     if (!secret) {
       res.status(503).json({
@@ -227,6 +240,7 @@ app.get(
 
 app.post(
   "/api/internal/cron/reminders",
+  cronRemindersLimiter,
   createAcademicReminderCronHandler(
     runAcademicReminderPassLocked,
     () => envConfig.CRON_SECRET,

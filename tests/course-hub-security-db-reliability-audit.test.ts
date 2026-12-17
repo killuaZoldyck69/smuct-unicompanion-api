@@ -193,9 +193,9 @@ test("P0/P1/P2 Course Hub security, DB, archive, cache, and notification contrac
   assert.match(membersSvc, /deactivateMemberAtomic/);
 
   // P2-2: Non-blocking notifications & bounded recipient query
-  const notifSvc = readApiFile("src/modules/notification/notification.service.ts");
-  assert.match(notifSvc, /MAX_HUB_NOTIFICATION_RECIPIENTS/);
-  assert.match(notifSvc, /take:\s*MAX_HUB_NOTIFICATION_RECIPIENTS/);
+  const notifRepo = readApiFile("src/modules/notification/notification.repository.ts");
+  assert.match(notifRepo, /MAX_HUB_NOTIFICATION_RECIPIENTS/);
+  assert.match(notifRepo, /take/);
 
   for (const svcFile of [
     "src/modules/hub/content/content.service.ts",

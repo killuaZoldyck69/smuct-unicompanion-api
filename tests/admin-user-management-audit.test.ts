@@ -324,6 +324,7 @@ test("restrictUserService runs atomic session revocation, invalidates admin:dash
   const origDel = appCache.del.bind(appCache);
 
   let sessionDeleteCalled = false;
+  let pushTokenDeleteCalled = false;
   let restrictedWriteValue: boolean | undefined;
   let txUserRole: "ADMIN" | "STUDENT" = "ADMIN";
 
@@ -349,6 +350,12 @@ test("restrictUserService runs atomic session revocation, invalidates admin:dash
         deleteMany: async () => {
           sessionDeleteCalled = true;
           return { count: 2 };
+        },
+      },
+      pushToken: {
+        deleteMany: async () => {
+          pushTokenDeleteCalled = true;
+          return { count: 1 };
         },
       },
     };
@@ -385,6 +392,7 @@ test("restrictUserService runs atomic session revocation, invalidates admin:dash
     assert.equal(updated.isRestricted, true);
     assert.equal(restrictedWriteValue, true);
     assert.equal(sessionDeleteCalled, true);
+    assert.equal(pushTokenDeleteCalled, true);
     assert.equal(deletedKeys.includes("admin:dashboard-stats"), true);
     assert.equal(
       deletedPatterns.some((p) => p.includes("users:list")),
@@ -400,6 +408,7 @@ test("restrictUserService runs atomic session revocation, invalidates admin:dash
     );
 
     sessionDeleteCalled = false;
+    pushTokenDeleteCalled = false;
     const unrestrict = await restrictUserService(
       VALID_UUID,
       "22222222-2222-4222-8222-222222222222",
@@ -408,6 +417,7 @@ test("restrictUserService runs atomic session revocation, invalidates admin:dash
     assert.equal(unrestrict.isRestricted, false);
     assert.equal(restrictedWriteValue, false);
     assert.equal(sessionDeleteCalled, false);
+    assert.equal(pushTokenDeleteCalled, false);
   } finally {
     prisma.user.findUnique = origFindUnique;
     prisma.$transaction = origTransaction;

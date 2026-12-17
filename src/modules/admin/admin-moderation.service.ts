@@ -631,6 +631,9 @@ export const resolveForumReportService = async (
       await tx.session.deleteMany({
         where: { userId: targetUser.id },
       });
+      await tx.pushToken.deleteMany({
+        where: { userId: targetUser.id },
+      });
       shouldInvalidateUserCaches = true;
     }
 

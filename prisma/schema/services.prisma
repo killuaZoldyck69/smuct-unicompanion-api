@@ -92,6 +92,8 @@ model Notification {
 
   @@unique([userId, dedupeKey])
   @@index([userId, readAt, createdAt(sort: Desc)])
+  @@index([userId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([createdAt])
   @@map("notification")
 }
 
@@ -110,6 +112,7 @@ model PushToken {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([userId, updatedAt(sort: Desc), id(sort: Desc)])
   @@map("push_token")
 }
 

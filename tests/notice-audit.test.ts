@@ -612,7 +612,7 @@ test("API-5, API-12, API-21 & Q2-Q4: Notice module, shared sanitizer, notificati
   assert.equal(serviceSrc.includes("prisma.user.findMany"), false);
   assert.equal(serviceSrc.includes("NOTICE_UPDATED"), false);
   assert.equal(serviceSrc.includes("NOTICE_REMOVED"), false);
-  assert.equal(serviceSrc.includes(".catch("), false);
+  assert.match(serviceSrc, /notice\.broadcast_notification_failed/);
   assert.equal(
     /export const getAllNoticesService = async/.test(serviceSrc),
     false,
@@ -634,8 +634,8 @@ test("API-5, API-12, API-21 & Q2-Q4: Notice module, shared sanitizer, notificati
   assert.match(repoSrc, /select:\s*noticePublicSelect/);
   assert.match(repoSrc, /error\.code === "P2025"/);
 
-  const notifSrc = readApiFile("src/modules/notification/notification.service.ts");
-  assert.match(notifSrc, /isRestricted:\s*false,\s*\r?\n\s*emailVerified:\s*true,/);
+  const notifRepoSrc = readApiFile("src/modules/notification/notification.repository.ts");
+  assert.match(notifRepoSrc, /isRestricted:\s*false,\s*\r?\n\s*emailVerified:\s*true,/);
 
   const schemaPrismaSrc = readApiFile("prisma/schema/notice.prisma");
   assert.match(schemaPrismaSrc, /idempotencyKey\s+String\?\s+@unique/);

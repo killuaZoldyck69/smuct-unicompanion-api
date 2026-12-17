@@ -625,7 +625,7 @@ test("Q3: service lifecycle transitions, notifications, anonymity, delete matrix
       return fn(mockTx);
     };
 
-    // Valid transition PENDING -> ACCEPTED on anonymous complaint: notifies real owner, returns masked response, invalidates cache
+    // Valid transition PENDING -> ACCEPTED on anonymous complaint: notifies real owner non-blockingly, returns masked response, invalidates cache
     appCache.set(ADMIN_COMPLAINT_STATS_CACHE_KEY, { pending: 1 }, 60);
     const accepted = await updateComplaintStatusService(
       VALID_UUID,
@@ -633,15 +633,16 @@ test("Q3: service lifecycle transitions, notifications, anonymity, delete matrix
       "Assigned to maintenance",
       ADMIN_ID,
     );
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(accepted.userId, null);
     assert.equal(accepted.user, null);
     assert.equal(createdNotifs.length, 1);
     assert.equal(createdNotifs[0]?.userId, USER_ID_A);
     assert.equal(createdNotifs[0]?.type, "COMPLAINT_STATUS");
     assert.equal(createdNotifs[0]?.route, "/(tabs)/complaints");
-    assert.equal(
-      createdNotifs[0]?.dedupeKey,
-      `complaint:${VALID_UUID}:status:ACCEPTED`,
+    assert.match(
+      String(createdNotifs[0]?.dedupeKey ?? ""),
+      new RegExp(`^complaint:${VALID_UUID}:status:ACCEPTED:\\d+$`),
     );
     assert.equal(appCache.get(ADMIN_COMPLAINT_STATS_CACHE_KEY), undefined);
 
@@ -653,6 +654,7 @@ test("Q3: service lifecycle transitions, notifications, anonymity, delete matrix
       null,
       USER_ID_A,
     );
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(createdNotifs.length, 0);
 
     // Invalid transition PENDING -> RESOLVED throws 400, skips update/notification/cache invalidation

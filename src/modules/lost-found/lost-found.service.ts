@@ -60,8 +60,15 @@ function dispatchNotificationSafe(
   payload: Parameters<typeof createNotifications>[1],
 ): void {
   if (recipientIds.length === 0) return;
-  void createNotifications(recipientIds, payload).catch((err) => {
-    console.warn("[LostFound] Failed to dispatch push notification:", err);
+  void createNotifications(recipientIds, payload).catch((err: unknown) => {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "lost_found.notification_failed",
+        type: payload.type,
+        errorType: err instanceof Error ? err.name : "UnknownError",
+      }),
+    );
   });
 }
 
@@ -279,16 +286,13 @@ export const acceptClaimService = async (
 ) => {
   const result = await acceptClaimAtomicInDb(postId, claimId, userId);
 
-  dispatchNotificationSafe(
-    [result.acceptedClaim.claimantId, result.post.authorId],
-    {
-      type: "LOST_FOUND_HANDOVER",
-      title: "Claim accepted",
-      body: `The claim for “${result.post.title}” was accepted. Arrange the handover in the app.`,
-      route: `/campus-hub/lost-found/${postId}`,
-      dedupeKey: `lost-found-handover:${claimId}`,
-    },
-  );
+  dispatchNotificationSafe([result.acceptedClaim.claimantId], {
+    type: "LOST_FOUND_HANDOVER",
+    title: "Claim accepted",
+    body: `The claim for “${result.post.title}” was accepted. Arrange the handover in the app.`,
+    route: `/campus-hub/lost-found/${postId}`,
+    dedupeKey: `lost-found-handover:${claimId}:v${result.acceptedClaim.attemptCount}`,
+  });
 
   if (result.acceptedClaim.claimant.email) {
     const email = buildHandoverClaimantEmail({

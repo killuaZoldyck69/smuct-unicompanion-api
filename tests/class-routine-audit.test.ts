@@ -394,11 +394,16 @@ test("F1/F2/F4/F6/F11 source, projection & code-quality guards hold across hub &
   assert.equal(hubControllerSrc.includes("removeMember"), false);
   assert.equal(hubControllerSrc.includes("// 👈 NEW"), false);
 
+  const notificationRepoSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/modules/notification/notification.repository.ts"),
+    "utf8",
+  );
+  assert.match(notificationRepoSrc, /createManyAndReturn/);
+
   const notificationServiceSrc = fs.readFileSync(
     path.resolve(process.cwd(), "src/modules/notification/notification.service.ts"),
     "utf8",
   );
-  assert.match(notificationServiceSrc, /createManyAndReturn/);
   assert.match(notificationServiceSrc, /!insertedNotifications\.length/);
 
   const reminderServiceSrc = fs.readFileSync(

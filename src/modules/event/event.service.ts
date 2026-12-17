@@ -219,7 +219,16 @@ export const createEventService = async (
       dedupeKey: `campus-event:${newEvent.id}`,
     },
     creatorId ? [creatorId] : [],
-  );
+  ).catch((error: unknown) => {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "events.broadcast_notification_failed",
+        eventId: newEvent.id,
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      }),
+    );
+  });
 
   return newEvent;
 };
@@ -367,6 +376,15 @@ export const deleteEventService = async (id: string, actorId?: string) => {
       body: existingEvent.title,
       route: "/(tabs)/events",
       dedupeKey: `campus-event:${id}:cancelled`,
+    }).catch((error: unknown) => {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "events.cancel_notification_failed",
+          eventId: id,
+          errorType: error instanceof Error ? error.name : "UnknownError",
+        }),
+      );
     });
   }
 

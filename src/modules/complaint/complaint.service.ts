@@ -122,12 +122,21 @@ export const updateComplaintStatusService = async (
   invalidateComplaintCaches(false);
 
   if (updated.userId !== actorId) {
-    await createNotifications([updated.userId], {
+    void createNotifications([updated.userId], {
       type: "COMPLAINT_STATUS",
       title: "Complaint status updated",
       body: `Your complaint "${updated.title}" is now ${newStatus.toLowerCase()}.`,
       route: "/(tabs)/complaints",
-      dedupeKey: `complaint:${updated.id}:status:${newStatus}`,
+      dedupeKey: `complaint:${updated.id}:status:${newStatus}:${updated.updatedAt.getTime()}`,
+    }).catch((error: unknown) => {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "complaint.status_notification_failed",
+          complaintId: updated.id,
+          errorType: error instanceof Error ? error.name : "UnknownError",
+        }),
+      );
     });
   }
 

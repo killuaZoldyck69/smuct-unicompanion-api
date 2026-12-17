@@ -1,5 +1,4 @@
 import { MemeReactionType } from "../../constants/enums";
-import { prisma } from "../../lib/prisma";
 import { AppError } from "../../utils/AppError";
 import { findUserUgcTermsStatus } from "../forum/forum.repository";
 import { createNotifications } from "../notification/notification.service";
@@ -49,17 +48,6 @@ async function dispatchMemeMilestoneNotification(params: {
 }): Promise<void> {
   const dedupeKey = `meme:${params.memeId}:${params.kind}:${params.count}`;
   try {
-    const existing = await prisma.notification.findUnique({
-      where: {
-        userId_dedupeKey: {
-          userId: params.authorId,
-          dedupeKey,
-        },
-      },
-      select: { id: true },
-    });
-    if (existing) return;
-
     await createNotifications([params.authorId], {
       type: "MEME_REACTION_MILESTONE",
       title: `Your meme reached ${params.count} ${params.kind}`,
@@ -67,8 +55,15 @@ async function dispatchMemeMilestoneNotification(params: {
       route: "/(tabs)/forum?section=MEMES",
       dedupeKey,
     });
-  } catch (err) {
-    console.warn("[Memes] Failed to dispatch reaction milestone notification:", err);
+  } catch (err: unknown) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "memes.milestone_notification_failed",
+        memeId: params.memeId,
+        errorType: err instanceof Error ? err.name : "UnknownError",
+      }),
+    );
   }
 }
 

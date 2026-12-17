@@ -237,12 +237,21 @@ export const createResponseService = async (
   const recipients = filterForumNotificationRecipients(candidates, responderId);
 
   if (recipients.length > 0) {
-    await createNotifications(recipients, {
+    void createNotifications(recipients, {
       type: "FORUM_REPLY",
       title: "New forum reply",
       body: `Someone replied to “${post.title}”.`,
       route: `/(tabs)/forum/${postId}`,
       dedupeKey: `forum-reply:${response.id}`,
+    }).catch((error: unknown) => {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "forum.reply_notification_failed",
+          postId,
+          errorType: error instanceof Error ? error.name : "UnknownError",
+        }),
+      );
     });
   }
 

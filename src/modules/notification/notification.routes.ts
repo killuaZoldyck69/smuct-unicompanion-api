@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { NextFunction, Request, Response, Router } from "express";
 import { requireAuth } from "../../middleware/auth.middleware";
 import {
   createUserKeyGenerator,
@@ -22,7 +22,17 @@ import {
 
 const router = Router();
 
-const notificationMutationLimiter = rateLimit({
+export const setNotificationNoStoreHeaders = (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): void => {
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("Pragma", "no-cache");
+  next();
+};
+
+export const notificationMutationLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 60,
   keyGenerator: createUserKeyGenerator("notif-mutation"),
@@ -32,7 +42,7 @@ const notificationMutationLimiter = rateLimit({
   },
 });
 
-const pushTokenMutationLimiter = rateLimit({
+export const pushTokenMutationLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 30,
   keyGenerator: createUserKeyGenerator("push-token"),
@@ -42,6 +52,7 @@ const pushTokenMutationLimiter = rateLimit({
   },
 });
 
+router.use(setNotificationNoStoreHeaders);
 router.use(requireAuth);
 
 router.get("/", validateRequest(getNotificationsQuerySchema), getNotifications);

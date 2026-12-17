@@ -24,6 +24,7 @@ export const EVENT_REMINDER_MIN_LEAD_MINUTES = 15;
 export const EVENT_REMINDER_MAX_LEAD_MINUTES = 75;
 export const EVENT_REMINDER_MAX_RECIPIENTS = 5_000;
 export const MAX_TRACKED_EVENT_REMINDERS = 20_000;
+export const MAX_TRACKED_CLASS_REMINDERS = 5_000;
 
 const DHAKA_TIME_12H_FORMATTER = new Intl.DateTimeFormat("en-US", {
   timeZone: TIME_ZONE,
@@ -350,10 +351,30 @@ const dispatchEventReminders = async (now: Date) => {
 
   if (upcomingEvents.length === 0) return;
 
+  if (upcomingEvents.length === 200) {
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        event: "academic_reminders.events_capped",
+        cap: 200,
+      }),
+    );
+  }
+
   let eventsQueued = 0;
   let recipientsQueued = 0;
 
   for (const event of upcomingEvents) {
+    if (event.interested.length === EVENT_REMINDER_MAX_RECIPIENTS) {
+      console.warn(
+        JSON.stringify({
+          level: "warn",
+          event: "academic_reminders.event_recipients_capped",
+          eventId: event.id,
+          cap: EVENT_REMINDER_MAX_RECIPIENTS,
+        }),
+      );
+    }
     const pendingUserIds = event.interested
       .map(({ userId }) => userId)
       .filter((userId) => !hasEventReminderKey(event.id, userId));
@@ -391,15 +412,17 @@ const dispatchEventReminders = async (now: Date) => {
   );
 };
 
-let dispatchedExamDayKey: string | null = null;
+let dispatchedHubDayKey: string | null = null;
 const dispatchedExamReminderKeys = new Set<string>();
+const dispatchedClassReminderKeys = new Set<string>();
 
-function syncExamReminderCacheDay(now: Date): string {
+function syncHubReminderCacheDay(now: Date): string {
   const parts = partsAt(now);
   const todayKey = `${parts.year}-${parts.month}-${parts.day}`;
-  if (dispatchedExamDayKey !== todayKey) {
-    dispatchedExamDayKey = todayKey;
+  if (dispatchedHubDayKey !== todayKey) {
+    dispatchedHubDayKey = todayKey;
     dispatchedExamReminderKeys.clear();
+    dispatchedClassReminderKeys.clear();
   }
   return todayKey;
 }
@@ -408,7 +431,7 @@ export const filterUndispatchedExamReminders = (
   reminders: PendingHubReminder[],
   now: Date = new Date(),
 ): PendingHubReminder[] => {
-  syncExamReminderCacheDay(now);
+  syncHubReminderCacheDay(now);
   return reminders.filter(
     (r) => !dispatchedExamReminderKeys.has(r.payload.dedupeKey),
   );
@@ -418,13 +441,45 @@ export const markExamReminderDispatched = (
   dedupeKey: string,
   now: Date = new Date(),
 ): void => {
-  syncExamReminderCacheDay(now);
+  syncHubReminderCacheDay(now);
   dispatchedExamReminderKeys.add(dedupeKey);
 };
 
 export const resetDispatchedExamReminderCache = (): void => {
-  dispatchedExamDayKey = null;
+  dispatchedHubDayKey = null;
   dispatchedExamReminderKeys.clear();
+};
+
+export const filterUndispatchedClassReminders = (
+  reminders: PendingHubReminder[],
+  now: Date = new Date(),
+): PendingHubReminder[] => {
+  syncHubReminderCacheDay(now);
+  return reminders.filter(
+    (r) => !dispatchedClassReminderKeys.has(r.payload.dedupeKey),
+  );
+};
+
+export const markClassReminderDispatched = (
+  dedupeKey: string,
+  now: Date = new Date(),
+): void => {
+  syncHubReminderCacheDay(now);
+  if (
+    !dispatchedClassReminderKeys.has(dedupeKey) &&
+    dispatchedClassReminderKeys.size >= MAX_TRACKED_CLASS_REMINDERS
+  ) {
+    const oldestKey = dispatchedClassReminderKeys.keys().next().value;
+    if (oldestKey) {
+      dispatchedClassReminderKeys.delete(oldestKey);
+    }
+  }
+  dispatchedClassReminderKeys.add(dedupeKey);
+};
+
+export const resetDispatchedClassReminderCache = (): void => {
+  dispatchedHubDayKey = null;
+  dispatchedClassReminderKeys.clear();
 };
 
 const dispatchHubReminders = async (now: Date) => {
@@ -432,6 +487,7 @@ const dispatchHubReminders = async (now: Date) => {
   const dhakaToday = getDhakaDayBoundsUtc(now);
   const hubs = await prisma.courseHub.findMany({
     where: { isArchived: false },
+    orderBy: { id: "asc" },
     take: 500,
     select: {
       id: true,
@@ -464,7 +520,20 @@ const dispatchHubReminders = async (now: Date) => {
     },
   });
 
-  const pendingClassReminders = buildUpcomingClassReminders(hubs, now);
+  if (hubs.length === 500) {
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        event: "academic_reminders.hubs_capped",
+        cap: 500,
+      }),
+    );
+  }
+
+  const pendingClassReminders = filterUndispatchedClassReminders(
+    buildUpcomingClassReminders(hubs, now),
+    now,
+  );
   const pendingExamReminders = filterUndispatchedExamReminders(
     buildUpcomingExamReminders(hubs, now),
     now,
@@ -477,10 +546,28 @@ const dispatchHubReminders = async (now: Date) => {
 
   const matchedHubIds = [...new Set(pendingReminders.map((r) => r.hubId))];
   const members = await prisma.hubMember.findMany({
-    where: { hubId: { in: matchedHubIds }, isActive: true },
+    where: {
+      hubId: { in: matchedHubIds },
+      isActive: true,
+      user: {
+        isRestricted: false,
+        emailVerified: true,
+      },
+    },
+    orderBy: { id: "asc" },
     take: 5000,
     select: { hubId: true, userId: true, role: true },
   });
+
+  if (members.length === 5000) {
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        event: "academic_reminders.hub_members_capped",
+        cap: 5000,
+      }),
+    );
+  }
 
   const allRecipientsByHub = new Map<string, Set<string>>();
   const studentRecipientsByHub = new Map<string, Set<string>>();
@@ -499,8 +586,12 @@ const dispatchHubReminders = async (now: Date) => {
     const recipients = map.get(reminder.hubId);
     if (!recipients?.size) continue;
     const persisted = await createNotifications([...recipients], reminder.payload);
-    if (persisted && reminder.payload.type === "EXAM_REMINDER") {
-      markExamReminderDispatched(reminder.payload.dedupeKey, now);
+    if (persisted) {
+      if (reminder.payload.type === "EXAM_REMINDER") {
+        markExamReminderDispatched(reminder.payload.dedupeKey, now);
+      } else if (reminder.payload.type === "CLASS_REMINDER") {
+        markClassReminderDispatched(reminder.payload.dedupeKey, now);
+      }
     }
   }
 
@@ -517,8 +608,29 @@ const dispatchHubReminders = async (now: Date) => {
 };
 
 export const runAcademicReminderPass = async (now = new Date()) => {
-  await dispatchEventReminders(now);
-  await dispatchHubReminders(now);
+  try {
+    await dispatchEventReminders(now);
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "academic_reminders.event_pass_failed",
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      }),
+    );
+  }
+
+  try {
+    await dispatchHubReminders(now);
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "academic_reminders.hub_pass_failed",
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      }),
+    );
+  }
 };
 
 let reminderPassInFlight = false;

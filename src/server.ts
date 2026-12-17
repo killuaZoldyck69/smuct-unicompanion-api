@@ -5,6 +5,7 @@ import { Server } from "http";
 
 import { startCleanupScheduler } from "./services/cleanup.service";
 import { startAcademicReminderScheduler } from "./services/academic-reminder.service";
+import { drainPendingPushDispatches } from "./services/push-notification.service";
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 const RENDER_KEEP_ALIVE_TIMEOUT_MS = 120_000;
@@ -44,6 +45,7 @@ const handleShutdown = async (
   }
 
   const finalize = async (code: number) => {
+    await drainPendingPushDispatches(3_000);
     await disconnectDatabaseSafely();
     clearTimeout(forceExitTimer);
     process.exit(code);

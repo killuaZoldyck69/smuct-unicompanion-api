@@ -217,10 +217,14 @@ export const createCommentService = async (
       body: `Someone commented on “${postTitle}”.`,
       route: `/campus-hub/marketplace/${postId}`,
       dedupeKey: `marketplace-comment:${comment.id}`,
-    }).catch((err) => {
-      console.warn(
-        "[Marketplace] Failed to dispatch comment notification:",
-        err,
+    }).catch((err: unknown) => {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "marketplace.comment_notification_failed",
+          postId,
+          errorType: err instanceof Error ? err.name : "UnknownError",
+        }),
       );
     });
   }

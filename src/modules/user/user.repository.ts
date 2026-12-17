@@ -175,6 +175,9 @@ export const setUserRestrictedWithSessionRevocation = (
       await tx.session.deleteMany({
         where: { userId: id },
       });
+      await tx.pushToken.deleteMany({
+        where: { userId: id },
+      });
     }
 
     return { status: "UPDATED" as const, user: updatedUser };

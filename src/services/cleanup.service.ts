@@ -11,8 +11,10 @@ import {
 
 const CLEANUP_BATCH_SIZE = 1000;
 const MAX_EXPIRED_CLEANUP_BATCHES = 10;
+export const NOTIFICATION_RETENTION_DAYS = 90;
 
 let staleCleanupInFlight = false;
+let notificationCleanupInFlight = false;
 
 export interface CleanupResult {
   unverifiedUsersDeleted: number;
@@ -51,6 +53,52 @@ async function deleteExpiredRecordsInBatches(
     if (batch.length < CLEANUP_BATCH_SIZE) break;
   }
   return totalDeleted;
+}
+
+export interface NotificationCleanupResult {
+  deletedCount: number;
+  cutoffTime: string;
+}
+
+export async function cleanupExpiredNotifications(
+  retentionDays: number = NOTIFICATION_RETENTION_DAYS,
+): Promise<NotificationCleanupResult> {
+  const safeDays = Math.max(1, Math.trunc(retentionDays));
+  const cutoff = new Date(Date.now() - safeDays * 24 * 60 * 60 * 1000);
+
+  if (notificationCleanupInFlight) {
+    return {
+      deletedCount: 0,
+      cutoffTime: cutoff.toISOString(),
+    };
+  }
+
+  notificationCleanupInFlight = true;
+  try {
+    let deletedCount = 0;
+    for (let i = 0; i < MAX_EXPIRED_CLEANUP_BATCHES; i += 1) {
+      const batch = await prisma.notification.findMany({
+        where: { createdAt: { lt: cutoff } },
+        select: { id: true },
+        take: CLEANUP_BATCH_SIZE,
+      });
+      if (batch.length === 0) break;
+
+      const deleted = await prisma.notification.deleteMany({
+        where: { id: { in: batch.map((row) => row.id) } },
+      });
+      deletedCount += deleted.count;
+
+      if (batch.length < CLEANUP_BATCH_SIZE) break;
+    }
+
+    return {
+      deletedCount,
+      cutoffTime: cutoff.toISOString(),
+    };
+  } finally {
+    notificationCleanupInFlight = false;
+  }
 }
 
 /**
@@ -236,6 +284,19 @@ export function startCleanupScheduler(
         );
       } catch (err) {
         console.warn("[Memes-Cleanup] Cleanup encountered an issue:", err);
+      }
+
+      try {
+        const notificationReport = await cleanupExpiredNotifications(
+          NOTIFICATION_RETENTION_DAYS,
+        );
+        if (notificationReport.deletedCount > 0) {
+          console.log(
+            `🧹 [Notifications-Cleanup] Purged ${notificationReport.deletedCount} notifications older than ${NOTIFICATION_RETENTION_DAYS} days.`,
+          );
+        }
+      } catch (err) {
+        console.warn("[Notifications-Cleanup] Cleanup encountered an issue:", err);
       }
     } finally {
       orphanCleanupInFlight = false;
