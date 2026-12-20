@@ -60,6 +60,9 @@ export const envSchema = z.object({
     .default("false"),
 
   EXPO_ACCESS_TOKEN: emptyStringToUndefined(z.string().min(1).optional()),
+  TRUST_PROXY_HOPS: emptyStringToUndefined(
+    z.coerce.number().int().min(0).max(5).optional(),
+  ),
   POSTGRES_MAX_STORAGE_MB: emptyStringToUndefined(
     z.coerce.number().int().positive().optional(),
   ),
@@ -72,6 +75,20 @@ export type EnvConfig = z.infer<typeof envSchema>;
 
 export function parseEnv(rawEnv: NodeJS.ProcessEnv = process.env): EnvConfig {
   return envSchema.parse(rawEnv);
+}
+
+/**
+ * Resolves Express `trust proxy` hop count.
+ * Render sits behind Cloudflare + Render edge (2 hops); local/direct deployments default to 1.
+ */
+export function resolveTrustProxyHops(
+  configuredHops?: number,
+  isRenderRuntime: boolean = process.env.RENDER === "true",
+): number {
+  if (typeof configuredHops === "number") {
+    return configuredHops;
+  }
+  return isRenderRuntime ? 2 : 1;
 }
 
 const HTTP_ORIGIN_SCHEME_REGEX = /^https?:\/\//i;

@@ -12,6 +12,7 @@ process.env.EMAIL_FROM ??= "no-reply@example.com";
 process.env.NODE_ENV ??= "test";
 
 const { createReadinessHandler } = await import("../src/app");
+const { resolveTrustProxyHops } = await import("../src/config/env");
 const {
   rateLimit,
   globalLimiter,
@@ -219,4 +220,11 @@ test("Admin stats aggregation consolidates groupBy counts and omits unused field
   assert.equal("pendingApprovals" in result, false);
   assert.equal("activeNotices" in result, false);
   assert.equal(result.recentActivity.length, 2);
+});
+
+test("resolveTrustProxyHops handles Render Cloudflare+edge hops and explicit overrides", () => {
+  assert.equal(resolveTrustProxyHops(undefined, false), 1);
+  assert.equal(resolveTrustProxyHops(undefined, true), 2);
+  assert.equal(resolveTrustProxyHops(0, true), 0);
+  assert.equal(resolveTrustProxyHops(3, false), 3);
 });

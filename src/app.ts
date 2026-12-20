@@ -32,6 +32,7 @@ import {
   envConfig,
   isOriginAllowed,
   parseAllowedOrigins,
+  resolveTrustProxyHops,
 } from "./config/env";
 import { prisma } from "./lib/prisma";
 import { AppError } from "./utils/AppError";
@@ -151,8 +152,9 @@ const app: Application = express();
 
 app.disable("x-powered-by");
 
-// Trust single upstream reverse proxy (Render) so req.ip reflects real client IP without trusting raw headers
-app.set("trust proxy", 1);
+// Trust upstream reverse proxies (Cloudflare + Render = 2 hops on Render, 1 hop locally)
+// so req.ip resolves the real client IP instead of colliding on shared Cloudflare edge IPs.
+app.set("trust proxy", resolveTrustProxyHops(envConfig.TRUST_PROXY_HOPS));
 
 // Apply baseline security headers globally while preserving route-specific HTML CSP on public/OAuth pages
 app.use(
