@@ -4,16 +4,14 @@ REST backend for [SMUCT UniCompanion](https://github.com/killuaZoldyck69/smuct-u
 
 ## Stack
 
-- Node.js (ESM), Express 5, TypeScript 6
-- Prisma 7 with multi-file schemas (`prisma/schema/`) and generated client in `generated/prisma`
-- PostgreSQL via `@prisma/adapter-pg` and `pg`
-- Better Auth (`bearer` and `emailOTP` plugins)
-- Zod 4 for env and request validation
-- Brevo REST API for verification and password-reset emails
-- Cloudinary for image uploads (avatars, notices, events, Campus Hub)
-- `expo-server-sdk` for push notification delivery
-- Google Drive OAuth relay for Course Hub attachments
-- `tsup` for bundling, `tsx` for dev/scripts/tests, `pnpm` 10
+| Layer | Technology |
+| :--- | :--- |
+| **Runtime & API** | <img src="https://cdn.simpleicons.org/nodedotjs" width="16" height="16" alt="Node.js" /> Node.js (ESM), <picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.simpleicons.org/express/ffffff" /><img src="https://cdn.simpleicons.org/express/000000" width="16" height="16" alt="Express" /></picture> Express 5, <img src="https://cdn.simpleicons.org/typescript" width="16" height="16" alt="TypeScript" /> TypeScript 6 |
+| **Database & ORM** | <picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.simpleicons.org/prisma/ffffff" /><img src="https://cdn.simpleicons.org/prisma/2D3748" width="16" height="16" alt="Prisma" /></picture> Prisma 7 multi-file schemas (`prisma/schema/`, generated client in `generated/prisma`), <img src="https://cdn.simpleicons.org/postgresql" width="16" height="16" alt="PostgreSQL" /> PostgreSQL via `@prisma/adapter-pg` and `pg` |
+| **Auth & Validation** | <picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.simpleicons.org/betterauth/ffffff" /><img src="https://cdn.simpleicons.org/betterauth/000000" width="16" height="16" alt="Better Auth" /></picture> Better Auth (`bearer` and `emailOTP` plugins), <img src="https://cdn.simpleicons.org/zod" width="16" height="16" alt="Zod" /> Zod 4 |
+| **Email & Media** | <img src="https://cdn.simpleicons.org/brevo" width="16" height="16" alt="Brevo" /> Brevo REST API (verification and password-reset emails), <img src="https://cdn.simpleicons.org/cloudinary" width="16" height="16" alt="Cloudinary" /> Cloudinary (avatars, notices, events, Campus Hub) |
+| **Push & Cloud Files** | <picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.simpleicons.org/expo/ffffff" /><img src="https://cdn.simpleicons.org/expo/000020" width="16" height="16" alt="Expo" /></picture> `expo-server-sdk` (push notification delivery), <img src="https://cdn.simpleicons.org/googledrive" width="16" height="16" alt="Google Drive" /> Google Drive OAuth relay (Course Hub attachments) |
+| **Tooling & Hosting** | <img src="https://cdn.simpleicons.org/pnpm" width="16" height="16" alt="pnpm" /> `pnpm` 10, `tsup` (bundling), `tsx` (dev/scripts/tests), <picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.simpleicons.org/render/ffffff" /><img src="https://cdn.simpleicons.org/render/000000" width="16" height="16" alt="Render" /></picture> Render-ready keep-alive & proxy config |
 
 ## Routes
 
